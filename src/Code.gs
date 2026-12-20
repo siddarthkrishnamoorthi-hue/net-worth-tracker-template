@@ -1026,7 +1026,7 @@ function buildGoals(ss){
   section(sh,22,1,6,'🛟  EMERGENCY FUND',C.navy,'#FFFFFF');
   const ef = [
     ['Liquid savings now',`=ARRAYFORMULA(SUMIFS(${R('OTH','K')},${R('OTH','J')},"Cash")-SUMIFS(${R('OTH','K')},${R('OTH','I')},"Meal card (Pluxee)")+SUMPRODUCT(ISNUMBER(SEARCH("Liquid",${R('MF','N')}))*IFERROR(1*${R('MF','U')},0)))`,INR,'Savings & cash + liquid funds (meal card not counted)'],
-    ['Target','=IF(N(EF_TARGET)>0,EF_TARGET,"Set in Settings ▸ Planning")',INR,'You said ₹5–6 L'],
+    ['Target','=IF(N(EF_TARGET)>0,EF_TARGET,"Set in Settings ▸ Planning")',INR,'From Settings ▸ Planning'],
     ['Funded','=IFERROR(MIN(1,B23/EF_TARGET),0)','0%',''],
     ['Monthly essentials (expenses + EMIs)','=N(EXPENSES)+EMI_TOTAL',INR,''],
     ['Months covered','=EF_MONTHS','0.0" months"','Aim for 6'],
