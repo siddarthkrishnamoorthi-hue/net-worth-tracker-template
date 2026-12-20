@@ -1,4 +1,5 @@
-/** NET WORTH TRACKER v3 — builder + automation. Menu "💰 Tracker".
+/** @OnlyCurrentDoc */
+/** NET WORTH TRACKER v3.1 — builder + automation. Menu "💰 Tracker".
  *  Free template · GitHub: https://github.com/siddarthkrishnamoorthi-hue
  *  LinkedIn: https://www.linkedin.com/in/siddarth-krishnamoorthi/
  *  This script holds NO personal data. Everything you own, owe or earn lives in the sheet.
@@ -26,6 +27,7 @@ const slabTax = (x,tbl) => `LET(x_,${x},lo_,FILTER(INDEX(${tbl},0,1),ISNUMBER(IN
 function colL(n){ let s=''; while(n>0){ const m=(n-1)%26; s=String.fromCharCode(65+m)+s; n=Math.floor((n-1)/26); } return s; }
 
 /* Dropdown lists (Settings row 4 headers, values from row 5). Order fixes the column letters (Y = first). */
+const VERSION = '3.1';
 const CLASSES = ['Equity','Debt','Gold & Silver','Hybrid','Retirement','Cash','Real Estate','Crypto','Other'];
 const LISTS = [
   ['Markets',['India','US']],
@@ -52,7 +54,8 @@ const LISTS = [
   ['Bought via',['Personal','Employer']],
   ['Policy status',['Active','Lapsed']],
   ['Yes / No',['Yes','No']],
-  ['PF / retirement accounts',['EPF','VPF','PPF','NPS','Sukanya Samriddhi','Other pension']]
+  ['PF / retirement accounts',['EPF','VPF','PPF','NPS','Sukanya Samriddhi','Other pension']],
+  ['Tax categories',['Auto','Equity-oriented','Debt / specified MF','Other listed','Other unlisted / FoF','Foreign shares']]
 ];
 const LCOL = {}; LISTS.forEach((l,i)=>LCOL[l[0]] = colL(25+i));
 const LST = n => `${LCOL[n]}5:${LCOL[n]}`;
@@ -61,8 +64,8 @@ const LST = n => `${LCOL[n]}5:${LCOL[n]}`;
 const KEEP_TABLES = [ // [tab, header row (number or header text to find in firstCol), firstCol, lastCol]
   ['STK',5,1,10],['MF',5,1,8],['BND',5,1,13],['BND',5,20,23],['GLD',5,1,10],['DEBT',5,1,12],['PAY',5,1,6],['INC',5,1,6],['OTH',5,1,6],
   ['CF',5,1,10],['GOAL',5,1,7,false,15],['INS',5,1,11],['SNAP',4,1,6+CLASSES.length],
-  ['SET',4,5,11],['SET',4,14,21],['SET','Effective from',1,3,true],['SET','New regime — income above ₹',1,2,true],['SET','Old regime — income above ₹',1,2,true]
-];  // 5th item true = the table ends at its first empty row
+  ['SET',4,5,12],['SET',4,14,21],['SET',4,24,24],['SET','Effective from',1,3,true],['SET','New regime — income above ₹',1,2,true],['SET','Old regime — income above ₹',1,2,true]
+];  // 5th item true = Settings table that ends at the next section title; 6th = most rows to read
 const ALIAS = {'Monthly take-home ₹ (bank)':['Monthly take-home ₹']};
 const KEEP_NAMES = ['PRIV_D','FOCUS_D','PRIV_M','FOCUS_M','FC_LOAN','SCN_LOAN','SCN_AMT','SCN_EQDROP','SCN_GDROP','SCN_SAL','TAX_FY','TAX_PROJ','TAX_OTH','TAX_80C'];
 
@@ -72,7 +75,14 @@ function onOpen(){
     .addItem('Take net-worth snapshot now','takeSnapshot')
     .addItem('Recalibrate gold & silver (uses Settings reference rates)','recalibrateMetals')
     .addItem('Re-install auto triggers','installTriggers')
+    .addSeparator()
+    .addItem('Rebuild layout after a code update (keeps your data)','rebuildFromMenu')
     .addToUi();
+}
+function rebuildFromMenu(){
+  const ui = SpreadsheetApp.getUi();
+  const a = ui.alert('Rebuild layout?', 'Use this after pasting a newer Code.gs. Your rows are copied into the new layout and checked; the old tabs are removed only if every check passes. It takes a few minutes and continues by itself. Continue?', ui.ButtonSet.YES_NO);
+  if (a === ui.Button.YES) rebuildTracker();
 }
 
 /* ---------------- rebuild that keeps your data ---------------- */
@@ -80,23 +90,34 @@ function rebuildTracker(){
   const ss = SpreadsheetApp.getActive();
   ss.setSpreadsheetLocale('en_IN');
   ss.setSpreadsheetTimeZone('Asia/Kolkata');
-  // 1. park the current tabs (if a previous run stopped half-way, the parked copy is the source of truth)
-  ORDER.forEach(k => {
-    const nm = NAMES[k], cur = ss.getSheetByName(nm), old = ss.getSheetByName(OLD+nm);
-    if (old) { if (cur) ss.deleteSheet(cur); } else if (cur) cur.setName(OLD+nm);
-  });
-  // 2. read everything worth keeping and store it in a hidden tab (survives between runs)
-  saveBak(ss, backupAll(ss));
+  const P = PropertiesService.getDocumentProperties();
+  const parked = ORDER.some(k => ss.getSheetByName(OLD+NAMES[k]));
+  const resume = P.getProperty('RB_STEP') !== null && parked && !!ss.getSheetByName('__bak');
+  if (parked && !resume) throw new Error('Parked "' + OLD + '…" tabs from an earlier rebuild still exist. Check them, copy anything missing into the live tabs, delete the parked tabs and the hidden "__bak" tab, then run the rebuild again.');
+  P.setProperty('RB_STEP','0');   // hourly refresh and snapshots skip while this is set
+  ScriptApp.getProjectTriggers().forEach(t => { if (['takeSnapshot','refreshNAV','refreshAll','rebuildContinue'].indexOf(t.getHandlerFunction()) >= 0) ScriptApp.deleteTrigger(t); });
+  if (resume) {
+    // a previous run stopped half-way: the parked tabs and the stored backup are the source of truth — never back up again
+    ORDER.forEach(k => { const cur = ss.getSheetByName(NAMES[k]); if (cur) ss.deleteSheet(cur); });
+  } else {
+    // 1. park the current tabs, 2. store everything worth keeping in a hidden tab (survives between runs)
+    ORDER.forEach(k => { const cur = ss.getSheetByName(NAMES[k]); if (cur) cur.setName(OLD+NAMES[k]); });
+    saveBak(ss, backupAll(ss));
+  }
   ss.getNamedRanges().forEach(n => n.remove());
   // 3. new empty tabs, then build in stages (Google stops a single run after 6 minutes)
   ORDER.forEach(k => ss.insertSheet(NAMES[k]));
   ORDER.forEach((k,i) => { ss.setActiveSheet(ss.getSheetByName(NAMES[k])); ss.moveActiveSheet(i+1); });
-  PropertiesService.getDocumentProperties().setProperty('RB_STEP','0');
   rebuildContinue();
 }
 const RB_T0 = Date.now();   // start of this run (Google allows 6 minutes per run)
 const RB_STEPS = ['Settings','Stocks','MF','Bonds','Gold','Debt','Payments','Income','CashTax','Other','Goals','Insurance','Snapshots','Dashboard','Mobile','Help','restore','finish'];
 function rebuildContinue(){
+  const lock = LockService.getDocumentLock();
+  if (!lock.tryLock(10000)) return;   // another rebuild step is already running
+  try { rebuildSteps(); } finally { lock.releaseLock(); }
+}
+function rebuildSteps(){
   ScriptApp.getProjectTriggers().forEach(t => { if (t.getHandlerFunction() === 'rebuildContinue') ScriptApp.deleteTrigger(t); });
   const ss = SpreadsheetApp.getActive(), P = PropertiesService.getDocumentProperties(), t0 = RB_T0;
   let i = Number(P.getProperty('RB_STEP') || 0);
@@ -122,6 +143,7 @@ function rebuildContinue(){
   }
   P.deleteProperty('RB_STEP'); P.deleteProperty('RB_REPORT');
 }
+function rebuildRunning_(){ return PropertiesService.getDocumentProperties().getProperty('RB_STEP') !== null; }
 const BUILDER = {SET:'buildSettings',STK:'buildStocks',MF:'buildMF',BND:'buildBonds',GLD:'buildGold',DEBT:'buildDebt',PAY:'buildPayments',INC:'buildIncome',CF:'buildCashTax',OTH:'buildOther',GOAL:'buildGoals',INS:'buildInsurance',SNAP:'buildSnapshots',DASH:'buildDashboard',MOB:'buildMobile',HELP:'buildHelp'};
 function resetSheet(sh){
   sh.getCharts().forEach(c => sh.removeChart(c));
@@ -132,6 +154,7 @@ function resetSheet(sh){
   rg.breakApart(); rg.clearDataValidations(); sh.clear();
 }
 function rebuildFinish(ss, report){
+  PropertiesService.getDocumentProperties().deleteProperty('RB_STEP');   // automation may run again (refresh + snapshot below)
   SpreadsheetApp.flush();
   const st = sht(ss,'SET');
   if (!(Number(st.getRange('B21').getValue()) > 0) || !(Number(st.getRange('B23').getValue()) > 0)) calibrateMetals(ss);
@@ -170,19 +193,18 @@ function findHdrRow(sh, hr, col){
   for (let i=0;i<v.length;i++) if (String(v[i][0]).trim() === hr) return i+1;
   return 0;
 }
-function grabTable(sh, hr, c1, c2, stopBlank, maxRows){
+const isBlankRow = r => r.every(x => x === '' || x === null);
+function grabTable(sh, hr, c1, c2, stopAtTitle, maxRows){
   const h = findHdrRow(sh, hr, c1); if (!h) return null;
   const n = c2-c1+1, hdr = sh.getRange(h,c1,1,n).getValues()[0].map(x=>String(x).trim());
-  let last = sh.getLastRow(); if (maxRows) last = Math.min(last, h+maxRows); if (last <= h) return {hdr, rows:[]};
+  let last = sh.getLastRow(); if (maxRows) last = Math.min(last, h+maxRows); if (last <= h) return {hdr, rows:[], filled:0};
   const rg = sh.getRange(h+1,c1,last-h,n), v = rg.getValues(), f = rg.getFormulas();
   let rows = v.map((row,i)=>row.map((x,j)=>f[i][j] ? f[i][j] : x));
-  // a table ends at the first block of 3 empty rows (stops at the next table below it)
-  let end = rows.length, blank = 0;
-  if (stopBlank) { const i0 = rows.findIndex(x => x.every(y=>y===''||y===null)); if (i0 >= 0) end = i0; }
-  else for (let i=0;i<rows.length;i++){ if (rows[i].every(x=>x===''||x===null)) { blank++; if (blank>=3){ end = i-2; break; } } else blank = 0; }
-  rows = rows.slice(0,end);
-  while (rows.length && rows[rows.length-1].every(x=>x===''||x===null)) rows.pop();
-  return {hdr, rows};
+  // Input tabs: read every row down to the last used one — blank gaps between rows are kept, never treated as the end.
+  // Settings tables sit one under another, so they end at the next section title (text in their first column).
+  if (stopAtTitle) { const i0 = rows.findIndex(x => typeof x[0] === 'string' && x[0] !== '' && x[0].charAt(0) !== '='); if (i0 >= 0) rows = rows.slice(0, i0); }
+  while (rows.length && isBlankRow(rows[rows.length-1])) rows.pop();
+  return {hdr, rows, filled: rows.filter(r => !isBlankRow(r)).length};
 }
 function backupAll(ss){
   const bak = {tables:{}, kv:{}, names:{}, lists:null};
@@ -223,8 +245,9 @@ function restoreAll(ss, bak){
       old.rows.forEach(row => { if (typeof row[k] === 'number' && used) oldSum += row[k]; }); });
     const lost = old.hdr.filter((hd,k) => hd && nh.indexOf(hd) < 0 && !Object.keys(ALIAS).some(a => nh.indexOf(a)>=0 && ALIAS[a].indexOf(hd)>=0) && old.rows.some(row => row[k] !== '' && row[k] !== null));
     sh.getRange(h+1,t[2],out.length,n).setValues(out);
-    const ok = lost.length === 0 && Math.abs(oldSum-newSum) < 0.01;
-    report.push({what, oldRows:old.rows.length, newRows:out.length, ok, note:(lost.length?'columns with data not carried: '+lost.join(', '):'') + (matched?'':' no columns matched')});
+    const filledNew = out.filter(r => !isBlankRow(r)).length, filledOld = old.filled === undefined ? old.rows.filter(r => !isBlankRow(r)).length : old.filled;
+    const ok = lost.length === 0 && Math.abs(oldSum-newSum) < 0.01 && filledNew === filledOld;
+    report.push({what, oldRows:filledOld, newRows:filledNew, ok, note:(lost.length?'columns with data not carried: '+lost.join(', '):'') + (matched?'':' no columns matched') + (filledNew !== filledOld ? ' row count differs' : '')});
   });
   // Settings label → value pairs (column A label, B value) + calibration notes
   const st = sht(ss,'SET'), last = st.getLastRow();
@@ -246,8 +269,8 @@ function restoreAll(ss, bak){
       let vals, cls = null;
       if (h === 'Other Asset Types') {
         const oc = bak.lists['Other Asset Class'] || [];
-        vals = old.slice(); cls = old.map((x,i)=>oc[i] || 'Other');
         const dc = LISTS[j+1][1];
+        vals = old.slice(); cls = old.map((x,i)=>{ const p = def.indexOf(x); return p >= 0 ? dc[p] : (oc[i] || 'Other'); });
         def.forEach((x,i) => { if (vals.indexOf(x) < 0) { vals.push(x); cls.push(dc[i]); } });
       } else { vals = old.slice(); def.forEach(x => { if (vals.indexOf(x) < 0) vals.push(x); }); }
       st.getRange(5,25+j,60,1).clearContent();
@@ -424,7 +447,7 @@ function buildSettings(ss){
   let nxt = kvBlock(ss,sh,91,'PLANNING ASSUMPTIONS — Pluxee, emergency fund, FIRE, goals, calibration',[
     ['Pluxee / meal card per month NOW (auto)','=IFERROR(XLOOKUP(TODAY(),$A$43:$A$58,$C$43:$C$58,0,-1),0)','From the income schedule (column C)',INR,'PLUXEE','auto'],
     ['Pluxee from next salary change (auto)','=IF(ISNUMBER(NEXT_INC_DATE),IFERROR(XLOOKUP(NEXT_INC_DATE,$A$43:$A$58,$C$43:$C$58,0),0),PLUXEE)','',INR,'PLUXEE_NEXT','auto'],
-    ['Monthly expenses USED (auto)',`=IFERROR(AVERAGE(FILTER(${CFQ}!$I$6:$I,ISNUMBER(${CFQ}!$I$6:$I),${CFQ}!$A$6:$A>=EOMONTH(TODAY(),-4)+1)),N(EXP_MANUAL))`,'Average "Spends" logged in Income & Tax over the last 3 months; otherwise row 10',INR,'EXPENSES','auto'],
+    ['Monthly expenses USED (auto)',`=IFERROR(AVERAGE(FILTER(${CFQ}!$I$6:$I,ISNUMBER(${CFQ}!$I$6:$I),${CFQ}!$A$6:$A>=EOMONTH(TODAY(),-4)+1,${CFQ}!$A$6:$A<=EOMONTH(TODAY(),-1))),N(EXP_MANUAL))`,'Average "Spends" logged in Income & Tax over the last 3 full months; otherwise row 10',INR,'EXPENSES','auto'],
     ['Emergency fund target ₹','','Liquid savings + liquid mutual funds count towards it (meal card does not)',INR,'EF_TARGET','in'],
     ['Expected return — long-term investments (p.a.)',0.10,'Used for FIRE "years to go"','0.0%','RET_LT','in'],
     ['Expected return — goal savings (p.a.)',0.07,'Used for "monthly needed" on goals','0.0%','RET_GOAL','in'],
@@ -472,11 +495,13 @@ function buildSettings(ss){
   nr(ss,sh,{SLAB_NEW:`A${s1+2}:B${s1+2+sn.length}`, SLAB_OLD:`A${s2+1}:B${s2+1+so.length}`});
 
   // Ticker master
-  section(sh,3,5,7,'TICKER MASTER — stocks & ETFs (add new tickers here first)',C.inHdr);
-  headers(sh,4,5,['Ticker','Market','Google code (optional, e.g. BOM:543xxx)','Name','Sector','Asset Class','Manual price (fallback)'],C.navy2,'#FFFFFF');
-  inputArea(sh,'E5:K300'); fmt(sh,'K5:K300','0.00');
+  section(sh,3,5,8,'TICKER MASTER — stocks & ETFs (add new tickers here first)',C.inHdr);
+  headers(sh,4,5,['Ticker','Market','Google code (optional, e.g. BOM:543xxx)','Name','Sector','Asset Class','Manual price (fallback)','Tax category (optional)'],C.navy2,'#FFFFFF');
+  inputArea(sh,'E5:L300'); fmt(sh,'K5:K300','0.00');
   // MF master
-  section(sh,3,14,10,'MUTUAL FUND MASTER — NAV auto-fetched daily from AMFI by ISIN; manual NAV is the fallback',C.inHdr);
+  section(sh,3,14,11,'MUTUAL FUND MASTER — NAV auto-fetched daily from AMFI by ISIN; manual NAV is the fallback',C.inHdr);
+  sh.getRange(4,24).setValue('Tax category (optional)').setBackground(C.navy2).setFontColor('#FFFFFF').setFontWeight('bold').setWrap(true);
+  inputArea(sh,'X5:X300');
   headers(sh,4,14,['Fund (short name)','ISIN (growth)','Category','Asset Class','Manual NAV (fallback)','AMFI NAV (auto)','AMFI NAV date (auto)','AMFI scheme code (auto)','Current NAV (used)','NAV source'],C.navy2,'#FFFFFF');
   inputArea(sh,'N5:R300');
   setF(sh,'V4','=VSTACK("Current NAV (used)",MAP(FILTER($N$4:$N,ROW($N$4:$N)>4),FILTER($R$4:$R,ROW($R$4:$R)>4),FILTER($S$4:$S,ROW($S$4:$S)>4),LAMBDA(f,m,a,IF(f="","",IF(AND(ISNUMBER(a),a>0),a,IF(ISNUMBER(m),m,""))))))');
@@ -491,9 +516,10 @@ function buildSettings(ss){
     sh.getRange(5,col,l[1].length,1).setValues(l[1].map(v=>[v]));
   });
   inputArea(sh,`Y5:${colL(24+LISTS.length)}60`);
-  widths(sh,[290,120,330,12,95,70,150,190,120,110,110,12,12,250,120,170,100,100,100,110,110,100,110,12],1);
+  widths(sh,[290,120,330,12,95,70,150,190,120,110,110,140,12,250,120,170,100,100,100,110,110,100,110,140],1);
   for (let c=25;c<25+LISTS.length;c++) sh.setColumnWidth(c,115);
   dv(ss,sh,'F5:F300',LST('Markets'),true); dv(ss,sh,'I5:I300',LST('Sectors'),false); dv(ss,sh,'J5:J300',LST('Asset Classes'),true); dv(ss,sh,'Q5:Q300',LST('Asset Classes'),true);
+  dv(ss,sh,'L5:L300',LST('Tax categories'),true,'Leave blank (Auto) unless the tax treatment differs from the asset class — see How to use ▸ Tax.'); dv(ss,sh,'X5:X300',LST('Tax categories'),true,'Leave blank (Auto). International / gold FoF → Other unlisted / FoF. Hybrid with under 65% equity → see How to use ▸ Tax.');
   dvDate(sh,'A43:A58'); dvDate(sh,'B12');
   sh.setFrozenRows(4);
   protectWarn(sh,'V4:W300'); protectWarn(sh,'B75:B89');
@@ -526,7 +552,7 @@ function recalibrateMetals(){ const m = calibrateMetals(SpreadsheetApp.getActive
 function buildStocks(ss){
   const sh = sht(ss,'STK');
   ensureCols(sh,52); baseFont(sh);
-  banner(sh,'📈  STOCKS & ETFs — India (NSE live) + US (USD → INR)','Type ONLY in the cream TRANSACTIONS area (A–J): Buy adds, Sell subtracts. Holdings (N–AC) and realised gains for tax (AE–AN) rebuild automatically with live prices. Wrong row? right-click the row number ▸ Delete row (never rows 1–5).',30);
+  banner(sh,'📈  STOCKS & ETFs — India (NSE live) + US (USD → INR)','Type ONLY in the cream TRANSACTIONS area (A–J): Buy adds, Sell subtracts. Holdings (N–AC) and realised gains for tax (AE–AN) rebuild automatically with live prices. Cost is first-in-first-out (FIFO), like your broker\'s tax P&L. Wrong row? right-click the row number ▸ Delete row (never rows 1–5).',30);
   const code = `LET(g_,XLOOKUP(x,Settings!$E$4:$E,Settings!$G$4:$G,""),IF(LEN(g_)>0,g_,IF(m="US",x,"NSE:"&x)))`;
   kpiRow(sh,3,14,[
     ['Invested','=SUM(V5:V)',INR],['Current','=SUM(W5:W)',INR],['P&L','=Q3-O3',INR],
@@ -547,10 +573,11 @@ function buildStocks(ss){
   setF(sh,'P5',`=VSTACK("Sector",MAP(${N_},LAMBDA(x,IF(x="","",XLOOKUP(x,Settings!$E$4:$E,Settings!$I$4:$I,"Unclassified")))))`);
   setF(sh,'Q5',`=VSTACK("Asset Class",MAP(${N_},LAMBDA(x,IF(x="","",XLOOKUP(x,Settings!$E$4:$E,Settings!$J$4:$J,"Equity")))))`);
   setF(sh,'R5',`=VSTACK("Qty",MAP(${N_},LAMBDA(x,IF(x="","",${qty}))))`);
-  setF(sh,'S5',`=VSTACK("Avg Cost (local)",MAP(${N_},LAMBDA(x,IF(x="","",SUMPRODUCT((${d('C')}=x)*(${d('D')}<>"Sell"),IFERROR(1*(${d('E')}),0)*IFERROR(1*(${d('F')}),0)+IFERROR(1*(${d('G')}),0))/SUMIFS($E$5:$E,$C$5:$C,x,$D$5:$D,"<>Sell")))))`);
+  // cost of the units still held = the newest unsold buy lots (FIFO), so units already sold never blend into the average
+  setF(sh,'S5',`=VSTACK("Avg Cost (local, FIFO)",IFERROR(CHOOSECOLS(FIFO_LOTS("open",$C$6:$C,$A$6:$A,$D$6:$D,$E$6:$E,ARRAYFORMULA(IFERROR($E$6:$E*$F$6:$F,0)+IFERROR(1*$G$6:$G,0)),$K$6:$K,"Sell",${N_}),1),""))`);
   setF(sh,'T5',`=VSTACK("LTP (local)",MAP(${N_},${d('O')},LAMBDA(x,m,IF(x="","",LET(p,IFERROR(GOOGLEFINANCE(${code},"price"),""),man,XLOOKUP(x,Settings!$E$4:$E,Settings!$K$4:$K,""),IF(ISNUMBER(p),p,IF(ISNUMBER(man),man,"")))))))`);
   setF(sh,'U5',`=VSTACK("Price Source",MAP(${N_},${d('O')},${d('T')},LAMBDA(x,m,p,IF(x="","",IF(NOT(ISNUMBER(p)),"⚠ No price",IF(ISNUMBER(IFERROR(GOOGLEFINANCE(${code},"price"),"")),"Live","Manual"))))))`);
-  setF(sh,'V5',`=VSTACK("Invested ₹",MAP(${N_},${d('R')},LAMBDA(x,q,IF(x="","",-q*SUMIFS($K$5:$K,$C$5:$C,x,$D$5:$D,"<>Sell")/SUMIFS($E$5:$E,$C$5:$C,x,$D$5:$D,"<>Sell")))))`);
+  setF(sh,'V5',`=VSTACK("Invested ₹ (FIFO)",IFERROR(CHOOSECOLS(FIFO_LOTS("open",$C$6:$C,$A$6:$A,$D$6:$D,$E$6:$E,ARRAYFORMULA(IFERROR($E$6:$E*$F$6:$F,0)+IFERROR(1*$G$6:$G,0)),$K$6:$K,"Sell",${N_}),2),""))`);
   setF(sh,'W5',`=VSTACK("Current Value ₹",MAP(${N_},${d('O')},${d('R')},${d('T')},${d('V')},LAMBDA(x,m,q,p,inv,IF(x="","",IF(ISNUMBER(p),q*p*IF(m="US",FX_USDINR,1),inv)))))`);
   setF(sh,'X5',`=VSTACK("P&L ₹",MAP(${N_},${d('V')},${d('W')},LAMBDA(x,i,v,IF(x="","",v-i))))`);
   setF(sh,'Y5',`=VSTACK("P&L %",MAP(${N_},${d('V')},${d('X')},LAMBDA(x,i,pl,IF(x="","",IFERROR(pl/i,"")))))`);
@@ -559,15 +586,9 @@ function buildStocks(ss){
   setF(sh,'AB5',`=VSTACK("Day change ₹",MAP(${N_},${d('O')},${d('R')},LAMBDA(x,m,q,IF(x="","",N(IFERROR(GOOGLEFINANCE(${code},"change"),0))*q*IF(m="US",FX_USDINR,1)))))`);
   setF(sh,'AC5',`=VSTACK("Day change %",MAP(${N_},${d('O')},LAMBDA(x,m,IF(x="","",IFERROR(GOOGLEFINANCE(${code},"changepct")/100,"")))))`);
   darkHdr(sh,'N5:AC5');
-  // realised gains — average-cost basis, holding period from the oldest unsold lot (FIFO)
-  setF(sh,'AE5',`=VSTACK({"Date","Ticker","Qty sold","Sale value ₹","Cost ₹ (avg)","Gain ₹","Held from (oldest lot)","Held days","Tax type","FY"},IFERROR(ARRAYFORMULA(LET(`+
-    `s,FILTER(HSTACK(${d('A')},${d('C')},${d('E')},${d('K')},${d('L')},${d('B')}),${d('D')}="Sell",${d('C')}<>""),`+
-    `sd,CHOOSECOLS(s,1),st,CHOOSECOLS(s,2),sq,CHOOSECOLS(s,3),sv,CHOOSECOLS(s,4),sc,CHOOSECOLS(s,5),sm,CHOOSECOLS(s,6),`+
-    `cost,MAP(sd,st,sq,LAMBDA(dt,tk,q,q*-SUMIFS($K$5:$K,$C$5:$C,tk,$D$5:$D,"<>Sell",$A$5:$A,"<="&dt)/SUMIFS($E$5:$E,$C$5:$C,tk,$D$5:$D,"<>Sell",$A$5:$A,"<="&dt))),`+
-    `hf,MAP(sd,st,LAMBDA(dt,tk,IFERROR(LET(sb,SUMIFS($E$5:$E,$C$5:$C,tk,$D$5:$D,"Sell",$A$5:$A,"<"&dt),bb,SORT(FILTER(HSTACK(${d('A')},${d('E')}),${d('C')}=tk,${d('D')}<>"Sell",${d('A')}<=dt),1,TRUE),cq,SCAN(0,CHOOSECOLS(bb,2),LAMBDA(a_,x_,a_+x_)),INDEX(CHOOSECOLS(bb,1),XMATCH(TRUE,cq>sb))),""))),`+
-    `tt,MAP(sd,hf,sm,sc,LAMBDA(dt,h,m,c,IF(NOT(ISNUMBER(h)),"Check dates",IF(m="US",IF(EDATE(h,HP_FOR)<dt,"Foreign LTCG","Slab rate"),IF(OR(c="Equity",c="Hybrid"),IF(EDATE(h,HP_EQ)<dt,"Equity LTCG","Equity STCG"),IF(c="Debt","Slab rate",IF(EDATE(h,HP_EQ)<dt,"Other LTCG","Slab rate"))))))),`+
-    `fy,MAP(sd,LAMBDA(x,${FYT('x')})),`+
-    `HSTACK(sd,st,sq,sv,cost,sv-cost,hf,IF(ISNUMBER(hf),sd-hf,""),tt,fy))),{"","","","","","","","","",""}))`);
+  // realised gains — FIFO: each sale is matched to the oldest unsold buys; a sale spanning several buys gets one row per lot,
+  // so cost, holding period and tax type are right for every part of it. Tax type comes from the tax category (Settings ▸ Ticker master L).
+  setF(sh,'AE5',`=VSTACK({"Date","Ticker","Qty sold","Sale value ₹","Cost ₹ (FIFO)","Gain ₹","Bought on (lot)","Held days","Tax type","FY"},IFERROR(ARRAYFORMULA(LET(r_,FIFO_LOTS("sales",$C$6:$C,$A$6:$A,$D$6:$D,$E$6:$E,ARRAYFORMULA(IFERROR($E$6:$E*$F$6:$F,0)+IFERROR(1*$G$6:$G,0)),$K$6:$K,"Sell",""),sd,CHOOSECOLS(r_,1),nm,CHOOSECOLS(r_,2),qn,CHOOSECOLS(r_,3),sv,CHOOSECOLS(r_,4),cst,CHOOSECOLS(r_,5),lot,CHOOSECOLS(r_,6),cat,MAP(nm,LAMBDA(x,IF(x="","",LET(c_,XLOOKUP(x,Settings!$E$4:$E,Settings!$L$4:$L,""),m_,XLOOKUP(x,$C$5:$C,$B$5:$B,"India"),a_,XLOOKUP(x,Settings!$E$4:$E,Settings!$J$4:$J,"Equity"),IF(AND(LEN(c_)>0,c_<>"Auto"),c_,IF(m_="US","Foreign shares",IF(OR(a_="Equity",a_="Hybrid",a_="Real Estate"),"Equity-oriented",IF(a_="Debt","Debt / specified MF","Other listed")))))))),tt,MAP(nm,sd,lot,cat,LAMBDA(x,dt,hd,ct,IF(x="","",IF(NOT(ISNUMBER(hd)),"⚠ Sold more than bought",IF(ct="Equity-oriented",IF(EDATE(hd,HP_EQ)<dt,"Equity LTCG","Equity STCG"),IF(ct="Debt / specified MF",IF(AND(hd<DATE(2023,4,1),EDATE(hd,HP_FOR)<dt),"Other LTCG","Slab rate"),IF(ct="Other listed",IF(EDATE(hd,HP_EQ)<dt,"Other LTCG","Slab rate"),IF(ct="Foreign shares",IF(EDATE(hd,HP_FOR)<dt,"Foreign LTCG","Slab rate"),IF(EDATE(hd,HP_FOR)<dt,"Other LTCG","Slab rate"))))))))),fy,MAP(sd,LAMBDA(x,IF(ISNUMBER(x),${FYT('x')},""))),HSTACK(sd,nm,qn,sv,cst,IF(nm="","",sv-cst),lot,IF(ISNUMBER(lot),sd-lot,""),tt,fy))),{"","","","","","","","","",""}))`);
   darkHdr(sh,'AE5:AN5');
   fmt(sh,'A6:A1000',DT); fmt(sh,'E6:E1000','0.###'); fmt(sh,'F6:H1000','0.00'); fmt(sh,'K6:K1000',INR2);
   fmt(sh,'R6:R1000','0.###'); fmt(sh,'S6:T1000','0.00'); fmt(sh,'V6:X1000',INR); fmt(sh,'Y6:AA1000',PCT); fmt(sh,'AB6:AB1000',INR); fmt(sh,'AC6:AC1000',PCT);
@@ -588,7 +609,7 @@ function buildStocks(ss){
 function buildMF(ss){
   const sh = sht(ss,'MF');
   ensureCols(sh,46); baseFont(sh);
-  banner(sh,'🏦  MUTUAL FUNDS — SIP / lump sum / redeem log, AMFI NAV daily','Type ONLY in the cream area (A–H). Units auto = Amount ÷ NAV unless you type actual units from your statement. Redeem subtracts. New fund? add it to Settings ▸ MF master with its ISIN first. Redemptions appear in AA–AJ for tax.',25);
+  banner(sh,'🏦  MUTUAL FUNDS — SIP / lump sum / redeem log, AMFI NAV daily','Type ONLY in the cream area (A–H). Units auto = Amount ÷ NAV unless you type actual units from your statement. Redeem subtracts. New fund? add it to Settings ▸ MF master with its ISIN first. Redemptions appear in AA–AJ for tax, matched first-in-first-out (FIFO).',25);
   kpiRow(sh,3,13,[
     ['Invested','=SUM(R5:R)',INR],['Current','=SUM(U5:U)',INR],['P&L','=P3-N3',INR],
     ['P&L %','=IFERROR(R3/N3,0)',PCT],['XIRR',`=IFERROR(XIRR(VSTACK(FILTER(${d('J')},${d('B')}<>""),P3),VSTACK(FILTER(${d('A')},${d('B')}<>""),TODAY())),"")`,PCT],
@@ -607,8 +628,8 @@ function buildMF(ss){
   setF(sh,'N5',`=VSTACK("Category",MAP(${M_},LAMBDA(x,IF(x="","",XLOOKUP(x,Settings!$N$4:$N,Settings!$P$4:$P,"")))))`);
   setF(sh,'O5',`=VSTACK("Asset Class",MAP(${M_},LAMBDA(x,IF(x="","",XLOOKUP(x,Settings!$N$4:$N,Settings!$Q$4:$Q,"Equity")))))`);
   setF(sh,'P5',`=VSTACK("Units",MAP(${M_},LAMBDA(x,IF(x="","",SUMIFS($I$5:$I,$B$5:$B,x)))))`);
-  setF(sh,'Q5',`=VSTACK("Avg NAV",MAP(${M_},LAMBDA(x,IF(x="","",IFERROR(SUMIFS($D$5:$D,$B$5:$B,x,$C$5:$C,"<>Redeem")/SUMIFS($I$5:$I,$B$5:$B,x,$C$5:$C,"<>Redeem"),"")))))`);
-  setF(sh,'R5',`=VSTACK("Invested ₹",MAP(${M_},${d('P')},${d('Q')},LAMBDA(x,u,a,IF(x="","",u*a))))`);
+  setF(sh,'Q5',`=VSTACK("Avg NAV (FIFO)",IFERROR(CHOOSECOLS(FIFO_LOTS("open",$B$6:$B,$A$6:$A,$C$6:$C,$I$6:$I,$D$6:$D,$J$6:$J,"Redeem",${M_}),1),""))`);
+  setF(sh,'R5',`=VSTACK("Invested ₹ (FIFO)",IFERROR(CHOOSECOLS(FIFO_LOTS("open",$B$6:$B,$A$6:$A,$C$6:$C,$I$6:$I,$D$6:$D,$J$6:$J,"Redeem",${M_}),2),""))`);
   setF(sh,'S5',`=VSTACK("Current NAV",MAP(${M_},${d('Q')},LAMBDA(x,a,IF(x="","",LET(n,XLOOKUP(x,Settings!$N$4:$N,Settings!$V$4:$V,""),IF(ISNUMBER(n),n,a))))))`);
   setF(sh,'T5',`=VSTACK("NAV Source",MAP(${M_},LAMBDA(x,IF(x="","",XLOOKUP(x,Settings!$N$4:$N,Settings!$W$4:$W,"⚠ Not in MF master (using cost)")))))`);
   setF(sh,'U5',`=VSTACK("Current Value ₹",MAP(${M_},${d('P')},${d('S')},LAMBDA(x,u,n,IF(x="","",u*n))))`);
@@ -617,14 +638,7 @@ function buildMF(ss){
   setF(sh,'X5',`=VSTACK("XIRR",MAP(${M_},${d('U')},LAMBDA(x,v,IF(x="","",IFERROR(XIRR(VSTACK(FILTER(${d('J')},${d('B')}=x),v),VSTACK(FILTER(${d('A')},${d('B')}=x),TODAY())),"")))))`);
   setF(sh,'Y5',`=VSTACK("Weight %",MAP(${M_},${d('U')},LAMBDA(x,v,IF(x="","",IFERROR(v/SUM($U$5:$U),"")))))`);
   darkHdr(sh,'M5:Y5');
-  setF(sh,'AA5',`=VSTACK({"Date","Fund","Units redeemed","Redeemed ₹","Cost ₹ (avg)","Gain ₹","Held from (oldest lot)","Held days","Tax type","FY"},IFERROR(ARRAYFORMULA(LET(`+
-    `s,FILTER(HSTACK(${d('A')},${d('B')},${d('I')},${d('D')},${d('K')}),${d('C')}="Redeem",${d('B')}<>""),`+
-    `sd,CHOOSECOLS(s,1),sf,CHOOSECOLS(s,2),su,ABS(CHOOSECOLS(s,3)),sv,CHOOSECOLS(s,4),sc,CHOOSECOLS(s,5),`+
-    `cost,MAP(sd,sf,su,LAMBDA(dt,f,u,u*SUMIFS($D$5:$D,$B$5:$B,f,$C$5:$C,"<>Redeem",$A$5:$A,"<="&dt)/SUMIFS($I$5:$I,$B$5:$B,f,$C$5:$C,"<>Redeem",$A$5:$A,"<="&dt))),`+
-    `hf,MAP(sd,sf,LAMBDA(dt,f,IFERROR(LET(sb,-SUMIFS($I$5:$I,$B$5:$B,f,$C$5:$C,"Redeem",$A$5:$A,"<"&dt),bb,SORT(FILTER(HSTACK(${d('A')},${d('I')}),${d('B')}=f,${d('C')}<>"Redeem",${d('A')}<=dt),1,TRUE),cq,SCAN(0,CHOOSECOLS(bb,2),LAMBDA(a_,x_,a_+x_)),INDEX(CHOOSECOLS(bb,1),XMATCH(TRUE,cq>sb))),""))),`+
-    `tt,MAP(sd,hf,sc,LAMBDA(dt,h,c,IF(NOT(ISNUMBER(h)),"Check dates",IF(OR(c="Equity",c="Hybrid"),IF(EDATE(h,HP_EQ)<dt,"Equity LTCG","Equity STCG"),IF(c="Gold & Silver",IF(EDATE(h,HP_EQ)<dt,"Other LTCG","Slab rate"),"Slab rate"))))),`+
-    `fy,MAP(sd,LAMBDA(x,${FYT('x')})),`+
-    `HSTACK(sd,sf,su,sv,cost,sv-cost,hf,IF(ISNUMBER(hf),sd-hf,""),tt,fy))),{"","","","","","","","","",""}))`);
+  setF(sh,'AA5',`=VSTACK({"Date","Fund","Units redeemed","Redeemed ₹","Cost ₹ (FIFO)","Gain ₹","Bought on (lot)","Held days","Tax type","FY"},IFERROR(ARRAYFORMULA(LET(r_,FIFO_LOTS("sales",$B$6:$B,$A$6:$A,$C$6:$C,$I$6:$I,$D$6:$D,$J$6:$J,"Redeem",""),sd,CHOOSECOLS(r_,1),nm,CHOOSECOLS(r_,2),qn,CHOOSECOLS(r_,3),sv,CHOOSECOLS(r_,4),cst,CHOOSECOLS(r_,5),lot,CHOOSECOLS(r_,6),cat,MAP(nm,LAMBDA(x,IF(x="","",LET(c_,XLOOKUP(x,Settings!$N$4:$N,Settings!$X$4:$X,""),a_,XLOOKUP(x,Settings!$N$4:$N,Settings!$Q$4:$Q,"Equity"),IF(AND(LEN(c_)>0,c_<>"Auto"),c_,IF(OR(a_="Equity",a_="Hybrid"),"Equity-oriented",IF(a_="Debt","Debt / specified MF","Other unlisted / FoF"))))))),tt,MAP(nm,sd,lot,cat,LAMBDA(x,dt,hd,ct,IF(x="","",IF(NOT(ISNUMBER(hd)),"⚠ Sold more than bought",IF(ct="Equity-oriented",IF(EDATE(hd,HP_EQ)<dt,"Equity LTCG","Equity STCG"),IF(ct="Debt / specified MF",IF(AND(hd<DATE(2023,4,1),EDATE(hd,HP_FOR)<dt),"Other LTCG","Slab rate"),IF(ct="Other listed",IF(EDATE(hd,HP_EQ)<dt,"Other LTCG","Slab rate"),IF(ct="Foreign shares",IF(EDATE(hd,HP_FOR)<dt,"Foreign LTCG","Slab rate"),IF(EDATE(hd,HP_FOR)<dt,"Other LTCG","Slab rate"))))))))),fy,MAP(sd,LAMBDA(x,IF(ISNUMBER(x),${FYT('x')},""))),HSTACK(sd,nm,qn,sv,cst,IF(nm="","",sv-cst),lot,IF(ISNUMBER(lot),sd-lot,""),tt,fy))),{"","","","","","","","","",""}))`);
   darkHdr(sh,'AA5:AJ5');
   fmt(sh,'A6:A1000',DT); fmt(sh,'D6:D1000',INR2); fmt(sh,'E6:E1000','0.0000'); fmt(sh,'F6:F1000','0.000'); fmt(sh,'I6:I1000','0.000'); fmt(sh,'J6:J1000',INR2);
   fmt(sh,'P6:P1000','0.000'); fmt(sh,'Q6:Q1000','0.0000'); fmt(sh,'R6:R1000',INR); fmt(sh,'S6:S1000','0.0000'); fmt(sh,'U6:V1000',INR); fmt(sh,'W6:Y1000',PCT);
@@ -674,7 +688,7 @@ function buildBonds(ss){
   fmt(sh,'D6:D1000',INR2); fmt(sh,'E6:E1000',PCT); fmt(sh,'F6:G1000',DT); fmt(sh,'I6:I1000','0.00'); fmt(sh,'K6:K1000',INR);
   fmt(sh,'N6:O1000',INR); fmt(sh,'P6:P1000',DT); fmt(sh,'Q6:Q1000','0'); fmt(sh,'R6:R1000',PCT);
   fmt(sh,'T6:T1000',DT); fmt(sh,'V6:V1000',INR2); fmt(sh,'Z6:Z50',INR); fmt(sh,'AA6:AA50',DT); fmt(sh,'AB6:AB50','0'); fmt(sh,'AF6:AH300',INR);
-  posNeg(sh,['O6:O1000','R6:R1000','AH6:AH300','S3']);
+  posNeg(sh,['O6:O1000','R6:R1000','AH6:AH300','F3']);
   addRules(sh,[SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=AND(ISNUMBER($AB6),$AB6>INDIRECT("PF_REMIND"))').setFontColor(C.red).setBold(true).setRanges([sh.getRange('AB6:AB50')]).build()]);
   dv(ss,sh,'B6:B1000',LST('Bond / Deposit Types'),false); dv(ss,sh,'C6:C1000',LST('Brokers / Platforms'),false); dv(ss,sh,'H6:H1000',LST('Payout Freq'),true); dv(ss,sh,'L6:L1000',LST('Status'),true);
   dvDate(sh,'F6:G1000'); dvDate(sh,'T6:T1000'); dv(ss,sh,'U6:U1000',LST('PF / retirement accounts'),false);
@@ -784,7 +798,7 @@ function buildDebt(ss){
   fmt(sh,'N6:N1000',INR); fmt(sh,'O6:O1000','0'); fmt(sh,'P6:Q1000',INR); fmt(sh,'R6:R1000','0'); fmt(sh,'S6:S1000',DT); fmt(sh,'U6:V1000',INR); fmt(sh,'W6:W1000','mmm yyyy'); fmt(sh,'X6:X1000','0%');
   fmt(sh,'AF6:AF400',DT); fmt(sh,'AG6:AK400',INR);
   addRules(sh,[
-    SpreadsheetApp.newConditionalFormatRule().whenTextContains('#1').setBackground('#FEE2E2').setFontColor(C.red).setBold(true).setRanges([sh.getRange('Y6:Y1000')]).build(),
+    SpreadsheetApp.newConditionalFormatRule().whenTextContains('🔥').setBackground('#FEE2E2').setFontColor(C.red).setBold(true).setRanges([sh.getRange('Y6:Y1000')]).build(),
     SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=$D6="Closed"').setFontColor('#94A3B8').setRanges([sh.getRange('A6:Y1000')]).build(),
     SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo('✓ Paid').setFontColor(C.green).setRanges([sh.getRange('AL6:AL400')]).build(),
     SpreadsheetApp.newConditionalFormatRule().whenTextContains('Not logged').setFontColor(C.red).setRanges([sh.getRange('AL6:AL400')]).build()]);
@@ -818,14 +832,15 @@ function buildPayments(ss){
 function buildIncome(ss){
   const sh = sht(ss,'INC');
   ensureCols(sh,20); baseFont(sh);
-  banner(sh,'💰  PASSIVE INCOME — bond interest, principal repaid, dividends credited to your bank','One row per credit. For bonds, Instrument must match the name in Bonds & EPF ▸ column A (pick from the list) so bond value & gain update. Interest and dividends here also feed the tax estimate in Income & Tax.',16);
-  kpiRow(sh,3,10,[['Total received','=SUM(D5:D)',INR],['This month',`=SUMIFS(D5:D,A5:A,">="&(EOMONTH(TODAY(),-1)+1),A5:A,"<="&EOMONTH(TODAY(),0))`,INR],['This FY',`=SUMIFS(D5:D,A5:A,">="&DATE(YEAR(TODAY())-IF(MONTH(TODAY())<4,1,0),4,1))`,INR],['Avg / month (12m)',`=SUMIFS(D5:D,A5:A,">"&EDATE(TODAY(),-12))/12`,INR]]);
+  banner(sh,'💰  PASSIVE INCOME — bond interest, principal repaid, dividends credited to your bank','One row per credit. For bonds, Instrument must match the name in Bonds & EPF ▸ column A (pick from the list) so bond value & gain update. Interest and dividends here also feed the tax estimate in Income & Tax. Principal repaid and maturity amounts are your own money coming back, so they are not counted as income.',16);
+  const NOTINC = `,B5:B,"<>Bond principal repaid",B5:B,"<>Bond maturity",B5:B,"<>Opening (mixed)"`;   // money returned is not income
+  kpiRow(sh,3,10,[['Total income received',`=SUMIFS(D5:D${NOTINC})`,INR],['This month',`=SUMIFS(D5:D,A5:A,">="&(EOMONTH(TODAY(),-1)+1),A5:A,"<="&EOMONTH(TODAY(),0)${NOTINC})`,INR],['This FY',`=SUMIFS(D5:D,A5:A,">="&DATE(YEAR(TODAY())-IF(MONTH(TODAY())<4,1,0),4,1)${NOTINC})`,INR],['Avg / month (12m)',`=SUMIFS(D5:D,A5:A,">"&EDATE(TODAY(),-12)${NOTINC})/12`,INR]]);
   headers(sh,5,1,['Date','Type','Instrument / stock','Amount ₹','Credited to','Notes'],C.inHdr,C.navy);
   setF(sh,'G5',`=VSTACK("FY (auto)",ARRAYFORMULA(IF(${d('A')}="","",${FYT(d('A'))})))`);
   autoHdr(sh,'G5');
   inputArea(sh,'A6:F2000');
   section(sh,4,10,2,'LAST 12 MONTHS',C.navy,'#FFFFFF');
-  setF(sh,'J5',`=VSTACK({"Month","Received ₹"},LET(m,MAP(SEQUENCE(12,1,-11),LAMBDA(k,EOMONTH(TODAY(),k))),HSTACK(m,MAP(m,LAMBDA(e,SUMIFS($D$5:$D,$A$5:$A,">"&EOMONTH(e,-1),$A$5:$A,"<="&e))))))`);
+  setF(sh,'J5',`=VSTACK({"Month","Received ₹"},LET(m,MAP(SEQUENCE(12,1,-11),LAMBDA(k,EOMONTH(TODAY(),k))),HSTACK(m,MAP(m,LAMBDA(e,SUMIFS($D$5:$D,$A$5:$A,">"&EOMONTH(e,-1),$A$5:$A,"<="&e,$B$5:$B,"<>Bond principal repaid",$B$5:$B,"<>Bond maturity",$B$5:$B,"<>Opening (mixed)"))))))`);
   section(sh,4,13,2,'BY TYPE',C.navy,'#FFFFFF');
   setF(sh,'M5',`=VSTACK({"Type","Total ₹"},IFERROR(LET(t,UNIQUE(FILTER(${d('B')},${d('B')}<>"")),HSTACK(t,MAP(t,LAMBDA(x,SUMIFS($D$5:$D,$B$5:$B,x))))),{"",""}))`);
   darkHdr(sh,'J5:K5'); darkHdr(sh,'M5:N5');
@@ -868,12 +883,13 @@ function buildOther(ss){
 function buildSnapshots(ss){
   const sh = sht(ss,'SNAP');
   baseFont(sh);
-  banner(sh,'📸  SNAPSHOTS — monthly net-worth log','Auto-logged on the 1st of every month (and via 💰 Tracker ▸ Take snapshot). Same-month snapshots overwrite that month\'s row. Do not type here.',13);
-  section(sh,3,1,13,'History',C.grey);
+  const lastC = colL(6+CLASSES.length), chgC = colL(5+CLASSES.length);   // … classes, Change vs prev, Note
+  banner(sh,'📸  SNAPSHOTS — monthly net-worth log','Auto-logged on the 1st of every month (and via 💰 Tracker ▸ Take snapshot). Same-month snapshots overwrite that month\'s row. Do not type here.',6+CLASSES.length);
+  section(sh,3,1,6+CLASSES.length,'History',C.grey);
   headers(sh,4,1,['Date','Total assets ₹','Liabilities ₹','Net worth ₹'].concat(CLASSES).concat(['Change vs prev ₹','Note']),C.navy2,'#FFFFFF');
-  fmt(sh,'A5:A1000',DT); fmt(sh,'B5:L1000',INR);
-  posNeg(sh,['D5:D1000','L5:L1000']);
-  widths(sh,[100,120,115,120,100,100,105,95,95,95,95,120,180]);
+  fmt(sh,'A5:A1000',DT); fmt(sh,`B5:${chgC}1000`,INR);
+  posNeg(sh,['D5:D1000',`${chgC}5:${chgC}1000`]);
+  widths(sh,[100,120,115,120].concat(CLASSES.map(()=>100)).concat([120,180]));
   sh.setFrozenRows(4);
 }
 
@@ -909,7 +925,7 @@ function buildCashTax(ss){
   headers(sh,5,19,['Item','New regime','Old regime','How it is worked out'],C.navy2,'#FFFFFF');
   const cfS = c => `SUMIFS($${c}$5:$${c},$K$5:$K,{fy:T})`;
   const proj = e => `IF(AND({proj:T}="Yes",{mo:T}>0,{mo:T}<12),${e}/{mo:T}*12,${e})`;
-  const sched = c => `LET(y_,VALUE(MID({fy:T},4,4)),SUM(MAP(SEQUENCE(12,1,0),LAMBDA(k_,IFERROR(XLOOKUP(DATE(y_,4+k_,1),Settings!$A$43:$A$58,Settings!$${c}$43:$${c}$60,0,-1),0)))))`;
+  const sched = c => `LET(y_,VALUE(MID({fy:T},4,4)),SUM(MAP(SEQUENCE(12,1,0),LAMBDA(k_,IFERROR(XLOOKUP(DATE(y_,4+k_,1),Settings!$A$43:$A$58,Settings!$${c}$43:$${c}$58,0,-1),0)))))`;
   const gains = b => `(SUMIFS(${R('STK','AJ')},${R('STK','AM')},"${b}",${R('STK','AN')},{fy:T})+SUMIFS(${R('MF','AF')},${R('MF','AI')},"${b}",${R('MF','AJ')},{fy:T}))`;
   // [key, label, new formula, old formula ('same' = same formula in the old column, null = copy new value), note, format, 'in' for inputs]
   const TX = [
@@ -917,7 +933,7 @@ function buildCashTax(ss){
     ['proj','Project the full year from months logged?','Yes',null,'Yes = logged months scaled to 12 (good mid-year). No = only what is logged','@','in'],
     ['mo','Salary months logged in this FY',`=COUNTIFS($K$5:$K,{fy:T},$B$5:$B,">0")`,null,'From the salary log (rows with gross salary)','0'],
     ['basis','Salary figure used',`=IF({mo:T}=0,"Estimated from your take-home schedule — log payslips for accuracy",IF(AND({proj:T}="Yes",{mo:T}<12),"Payslips logged, scaled to 12 months","Payslips logged"))`,null,'','@'],
-    ['gross','Gross salary for the year ₹',`=IF({mo:T}=0,${sched('B')},${proj(cfS('B'))})`,null,'Take-home is lower than gross, so the estimate is conservative until you log payslips',INR],
+    ['gross','Gross salary for the year ₹',`=IF({mo:T}=0,${sched('B')},${proj(cfS('B'))})`,null,'Uses your take-home schedule until you log payslips. Take-home is lower than gross, so tax may be UNDER-estimated — log payslips for a true figure',INR],
     ['plux','Pluxee / meal card for the year ₹',`=IF({mo:T}=0,${sched('C')},${proj(cfS('H'))})`,null,'',INR],
     ['exempt','Meal card tax-free part ₹',`=IF(MEAL_NEW="Yes",MIN({plux},MEAL_LIMIT),0)`,`=MIN({plux},MEAL_LIMIT)`,'Settings ▸ Meal card limit / new-regime switch',INR],
     ['sd','Standard deduction ₹','=SD_NEW','=SD_OLD','',INR],
@@ -926,15 +942,15 @@ function buildCashTax(ss){
     ['int','Interest (bonds, FD, savings) ₹',`=SUMPRODUCT(SUMIFS(${R('INC','D')},${R('INC','G')},{fy:T},${R('INC','B')},{"Bond interest","FD / RD interest","Savings interest","REIT / InvIT distribution","Other income"}))`,null,'From Passive Income (principal repaid & "Opening (mixed)" are not income)',INR],
     ['div','Dividends ₹',`=SUMIFS(${R('INC','D')},${R('INC','G')},{fy:T},${R('INC','B')},"Dividend")`,null,'Taxed at your slab rate',INR],
     ['oth','Other income ₹ (rent after 30% deduction, freelance…) — type here','',null,'Your input',INR,'in'],
-    ['cgs','Capital gains taxed at slab rate ₹',`=MAX(0,${gains('Slab rate')})`,null,'Foreign shares ≤ 24 m, gold/silver ETF ≤ 12 m, debt funds',INR],
+    ['cgs','Capital gains taxed at slab rate ₹',`=MAX(0,${gains('Slab rate')})`,null,'Short-term gains outside equity, plus debt funds & debt ETFs at any age (bought from Apr-2023)',INR],
     ['e80c','Extra 80C this FY ₹ (ELSS, PPF, LIC…) — type here','',null,'Old regime only. EPF from your salary log is added automatically',INR,'in'],
     ['d80c','80C deduction ₹',`=0`,`=MIN(LIM_80C,IF({mo:T}=0,0,${proj(cfS('C'))})+N({e80c:T}))`,'Not allowed in the new regime',INR],
     ['d80d','80D health insurance ₹',`=0`,`=MIN(LIM_80D,INS_80D)`,'Personal health premiums from the Insurance tab',INR],
     ['ni','Normal taxable income ₹',`=MAX(0,{sal}+{int}+{div}+{oth}+{cgs}-{d80c}-{d80d})`,'same','',INR],
     ['slab','Tax on slabs ₹',`=${slabTax('{ni}','SLAB_NEW')}`,`=${slabTax('{ni}','SLAB_OLD')}`,'Slab tables in Settings',INR],
-    ['stcg','Equity STCG ₹ (taxed 20%)',`=MAX(0,${gains('Equity STCG')})`,null,'Sold within 12 months (Stocks AE–AN, MF AA–AJ)',INR],
-    ['ltcg','Equity LTCG ₹ (12.5% above ₹1.25 L)',`=MAX(0,${gains('Equity LTCG')})`,null,'Held more than 12 months',INR],
-    ['oltcg','Other LTCG ₹ (12.5%)',`=MAX(0,${gains('Foreign LTCG')}+${gains('Other LTCG')})`,null,'Foreign shares > 24 m, gold/silver ETF > 12 m',INR],
+    ['stcg','Equity STCG ₹ (taxed 20%)',`=MAX(0,${gains('Equity STCG')})`,null,'Equity-oriented, held 12 months or less (Stocks AE–AN, MF AA–AJ, FIFO lots)',INR],
+    ['ltcg','Equity LTCG ₹ (12.5% above ₹1.25 L)',`=MAX(0,${gains('Equity LTCG')})`,null,'Equity-oriented, held more than 12 months',INR],
+    ['oltcg','Other LTCG ₹ (12.5%)',`=MAX(0,${gains('Foreign LTCG')}+${gains('Other LTCG')})`,null,'Long-term gains on gold/silver, foreign, unlisted & fund-of-fund units, and debt funds bought before Apr-2023',INR],
     ['tot','Total income ₹',`={ni}+{stcg}+MAX(0,{ltcg}-LTCG_EXEMPT)+{oltcg}`,'same','',INR],
     ['reb','Rebate 87A ₹ (with marginal relief)',`=IF({tot}<=REB_NEW_LIM,MIN({slab},REB_NEW_MAX),MAX(0,{slab}-MAX(0,{tot}-REB_NEW_LIM)))`,`=IF({tot}<=REB_OLD_LIM,MIN({slab},REB_OLD_MAX),0)`,'New regime: no tax up to ₹12 L; just above it you never pay more than the income above ₹12 L',INR],
     ['spec','Tax on capital gains ₹ (special rates)',`={stcg}*STCG_EQ+MAX(0,{ltcg}-LTCG_EXEMPT)*LTCG_RATE+{oltcg}*LTCG_RATE`,'same','The 87A rebate does not apply to these',INR],
@@ -969,7 +985,7 @@ function buildCashTax(ss){
   sh.setRowHeight(rowOf.basis,34); sh.setRowHeight(rowOf.adv,44);
   sh.getRange(r0,22,TX.length,1).setFontColor(C.muted).setFontSize(9).setWrap(true);
   const nEnd = r0+TX.length+1;
-  sh.getRange(nEnd,19,1,4).merge().setValue('This is an estimate to plan with — your Form 16 / AIS and a tax filer have the final word. Capital gains use the average cost of your buys and the oldest unsold lot for the holding period; your broker\'s tax P&L statement is the exact figure.').setFontColor(C.muted).setFontSize(9).setWrap(true);
+  sh.getRange(nEnd,19,1,4).merge().setValue('This is an estimate to plan with — your Form 16 / AIS and a tax filer have the final word. Capital gains are matched first-in-first-out (FIFO) for both cost and holding period, as Indian tax rules require for shares and MF units; the tax type follows each holding\'s tax category (Settings). Your broker\'s tax P&L statement is the final word.').setFontColor(C.muted).setFontSize(9).setWrap(true);
   sh.setRowHeight(nEnd,44);
   setF(sh,'X5',`=VSTACK("FY list",SORT(UNIQUE(VSTACK(${FYNOW},${FYT('EDATE(TODAY(),-12)')},IFERROR(FILTER(${d('K')},${d('K')}<>""),${FYNOW}),IFERROR(FILTER(${D('INC','G')},${D('INC','G')}<>""),${FYNOW}))),1,FALSE))`);
   darkHdr(sh,'X5');
@@ -1512,7 +1528,7 @@ function buildHelp(ss){
     ['Loans & card dues','Everything you owe goes in the Debt tab; each payment goes in Payments. Insurance policies (term, health) go in Insurance — they protect, they are not assets.'],
     S('➕ ADD'),
     ['📈 Bought a stock / ETF','Stocks ▸ next empty row: Date · Market · Ticker · Type = Buy · Qty · Price · Charges · Broker. A NEW ticker? Add it first in Settings ▸ Ticker Master (column E: ticker, market, sector, asset class). Silver ETF = asset class "Gold & Silver".'],
-    ['📉 Sold a stock','Stocks ▸ new row with Type = Sell, quantity sold and sell price. Holdings reduce, and the gain appears in Stocks AE–AN (for tax).'],
+    ['📉 Sold a stock','Stocks ▸ new row with Type = Sell, quantity sold and sell price. Holdings reduce, and the gain appears in Stocks AE–AN (for tax). Sales are matched first-in-first-out (FIFO) — the oldest units you still hold are treated as sold first, exactly like your broker\'s tax P&L. A sale that spans several buys shows one row per buy, each with its own cost, holding period and tax type. "⚠ Sold more than bought" means a missing buy row or a typo.'],
     ['🏦 SIP / lump sum / redeem','MF ▸ new row: Date · Fund · Mode (SIP / Lumpsum / Redeem) · Amount · NAV (or actual units). New fund? Add it to Settings ▸ MF master with its ISIN first (NAV then updates daily).'],
     ['🧾 New bond / FD / RD','Bonds & EPF ▸ new row in A–M: Instrument name · Type · Platform · Principal · Rate · Start date · Maturity date · Payout freq · Status = Active.'],
     ['💰 Bond interest / dividend credited','Passive Income ▸ new row: Date · Type (Bond interest / Bond principal repaid / Dividend …) · Instrument (pick the bond; for dividends type the stock) · Amount. Bond value, gain, the dashboard and the tax estimate update.'],
@@ -1541,6 +1557,7 @@ function buildHelp(ss){
     S('🏦 PF / PPF / NPS'),
     ['Update PF balance','Whenever you check (every 1–2 months is fine): Bonds & EPF ▸ T–W ▸ new row: Date checked · Account (EPF / PPF / NPS) · Balance ₹. The latest row counts in your net worth. The dashboard reminds you after 60 days (change in Settings ▸ PF reminder).'],
     S('🧾 TAX'),
+    ['Tax category (optional)','Settings ▸ Ticker Master column L and MF master column X. Leave it blank (Auto) for most holdings: Indian shares, equity funds, equity ETFs and listed REITs/InvITs are taxed as equity; US shares as foreign; debt funds/ETFs at slab rate (units bought before Apr-2023 get 12.5% after 24 months); gold & silver ETFs 12.5% after 12 months. Change it when the asset class does not tell the whole story: international or gold/silver fund-of-funds → "Other unlisted / FoF"; a hybrid fund with under 65% equity → "Debt / specified MF" if it holds more than 65% debt, otherwise "Other unlisted / FoF".'],
     ['How the estimate works','Income & Tax ▸ S–V: salary from your monthly log (or your take-home schedule until you log payslips) + interest & dividends from Passive Income + gains from Stocks/MF sells. Both regimes are worked out and the cheaper one is shown on the dashboard.'],
     ['Change year or inputs','Pick the year in the yellow "Financial year" cell. Type other income or extra 80C in the yellow cells there.'],
     ['When the Budget changes','Settings ▸ TAX RULES and INCOME-TAX SLABS: edit the numbers — no code change needed.'],
@@ -1558,11 +1575,13 @@ function buildHelp(ss){
     ['Asking it to add a record','Say the tab, then every column in order, e.g. "In the Payments tab add a row on the next empty line from row 6: Date 05-Jan-2027, Loan <loan name>, Type EMI, Amount 5000, Paid from Salary account". Whether Gemini can type into cells depends on your Google plan — if it only suggests, copy the values into the cream cells yourself.'],
     ['Rules to give it','Only write in rows 6 and below, only in the cream input columns (never the grey / dark-headed automatic columns), use the dropdown values exactly, dates as DD-MMM-YYYY. Always glance at the row afterwards.'],
     S('🛟 SAFETY & TROUBLESHOOTING'),
-    ['Your data is in the sheet','The script holds no personal data. If the layout is ever rebuilt, your rows are copied across by column name and checked before anything old is removed.'],
+    ['Your data is in the sheet','The script holds no personal data. If the layout is ever rebuilt, your rows are copied across by column name and checked (row counts and totals) before anything old is removed. Gaps between your rows are fine — nothing after a gap is skipped.'],
+    ['Updating to a newer version','Copies do not update themselves. To upgrade: open the GitHub page below ▸ src/Code.gs ▸ copy it. In your sheet: Extensions ▸ Apps Script ▸ select all ▸ paste ▸ Save. Back in the sheet: 💰 Tracker ▸ Rebuild layout. It takes a few minutes, continues by itself, and keeps all your rows.'],
+    ['Permissions','The script can open only THIS spreadsheet (not your other files), download AMFI\'s public NAV file, and run hourly / monthly on its own. It never sends your data anywhere.'],
     ['A price shows "Manual" or ⚠','Google Finance didn\'t return a price: add a fallback price in Settings ▸ Ticker Master (col K) or MF master (col R).'],
     ['Something looks stale','Menu 💰 Tracker ▸ Refresh everything now. Gold/silver drifting from jeweller rates? type a fresh reference rate in Settings ▸ Planning and run 💰 Tracker ▸ Recalibrate.'],
     S('ℹ️ ABOUT THIS TEMPLATE'),
-    ['Made by','Free Net Worth Tracker template (India, ₹). GitHub: https://github.com/siddarthkrishnamoorthi-hue  ·  LinkedIn: https://www.linkedin.com/in/siddarth-krishnamoorthi/'],
+    ['Made by','Free Net Worth Tracker template (India, ₹) · version ' + VERSION + '. GitHub: https://github.com/siddarthkrishnamoorthi-hue  ·  LinkedIn: https://www.linkedin.com/in/siddarth-krishnamoorthi/'],
     ['Your copy','File ▸ Make a copy gives you your own private sheet. Nothing you type is sent anywhere — your data stays in your Google Drive.']
   ];
   sh.getRange(4,1,rows.length,2).setValues(rows);
@@ -1574,8 +1593,68 @@ function buildHelp(ss){
   sh.setFrozenRows(2);
 }
 
+/* ---------------- FIFO lots (cost and holding period, Indian tax practice) ---------------- */
+/**
+ * Matches every sell / redemption against the oldest unsold buy lots first (FIFO),
+ * which is how Indian tax rules work out cost and holding period for shares and MF units.
+ * mode "sales": one row per lot used by a sale → sale date, name, qty, sale value ₹, cost ₹, lot buy date.
+ * mode "open":  for each name in `list` → [average cost (local) of units still held, cost ₹ of units still held].
+ * @param {string} mode "sales" or "open"
+ * @param {Array} keys ticker / fund for each transaction
+ * @param {Array} dates transaction dates
+ * @param {Array} types transaction types (a sale is the row whose type equals sellWord)
+ * @param {Array} qty quantity or units (sign ignored)
+ * @param {Array} localCost buy amount in the trade currency, charges included
+ * @param {Array} inrFlow cash flow in ₹ (negative for a buy, positive for a sale, net of charges)
+ * @param {string} sellWord "Sell" or "Redeem"
+ * @param {Array} list names to report in mode "open"
+ * @customfunction
+ */
+function FIFO_LOTS(mode, keys, dates, types, qty, localCost, inrFlow, sellWord, list) {
+  const col = a => Array.isArray(a) ? a.map(r => Array.isArray(r) ? r[0] : r) : [a];
+  const num = x => { const n = Number(x); return isFinite(n) ? n : 0; };
+  const K = col(keys), Dt = col(dates), T = col(types), Qy = col(qty), L = col(localCost), F = col(inrFlow);
+  const word = String(sellWord || 'Sell').trim();
+  const tx = [];
+  for (let i = 0; i < K.length; i++) {
+    const k = String(K[i] === null || K[i] === undefined ? '' : K[i]).trim();
+    const q = Math.abs(num(Qy[i]));
+    if (!k || !(q > 0)) continue;
+    const d = Dt[i];
+    const t = (d instanceof Date) ? d.getTime() : (typeof d === 'number' && d > 0 ? (d - 25569) * 86400000 : Infinity);
+    tx.push({ i, k, t, d: (d instanceof Date || typeof d === 'number') ? d : '', q,
+      sell: String(T[i] === null || T[i] === undefined ? '' : T[i]).trim() === word, local: num(L[i]), inr: num(F[i]) });
+  }
+  tx.sort((a, b) => (a.t - b.t) || (a.i - b.i));     // date order; same day keeps row order
+  const lots = {}, sales = [], EPS = 1e-9;
+  tx.forEach(x => {
+    const q = lots[x.k] || (lots[x.k] = []);
+    if (!x.sell) { q.push({ t: x.t, d: x.d, q: x.q, local: x.local, inr: -x.inr }); return; }
+    let rem = x.q;
+    const perUnit = x.inr / x.q;
+    while (rem > EPS && q.length) {
+      const lot = q[0], take = Math.min(lot.q, rem), f = take / lot.q;
+      const cost = lot.inr * f;
+      sales.push([x.d, x.k, take, perUnit * take, cost, lot.d]);
+      lot.q -= take; lot.inr -= cost; lot.local -= lot.local * f; rem -= take;
+      if (lot.q <= EPS) q.shift();
+    }
+    if (rem > EPS) sales.push([x.d, x.k, rem, perUnit * rem, 0, '']);   // sold more than bought: flagged in the sheet
+  });
+  if (String(mode).toLowerCase() === 'open') {
+    return col(list).map(k => {
+      k = String(k === null || k === undefined ? '' : k).trim();
+      const q = lots[k]; if (!k || !q) return ['', ''];
+      let u = 0, lc = 0, ic = 0; q.forEach(l => { u += l.q; lc += l.local; ic += l.inr; });
+      return u > EPS ? [lc / u, ic] : ['', ''];
+    });
+  }
+  return sales.length ? sales : [['', '', '', '', '', '']];
+}
+
 /* ---------------- automation ---------------- */
 function refreshAll(){
+  if (rebuildRunning_()) return;
   const ss = SpreadsheetApp.getActive(); SpreadsheetApp.flush();
   const sh = ss.getSheetByName(NAMES.SET), tz = ss.getSpreadsheetTimeZone();
   const stamp = Utilities.formatDate(new Date(), tz, 'dd-MMM-yyyy HH:mm');
@@ -1590,6 +1669,7 @@ function refreshAll(){
 function refreshEverything(){ try { refreshNAV(); } catch (e) {} refreshAll(); }
 
 function takeSnapshot(){
+  if (rebuildRunning_()) return;
   const ss = SpreadsheetApp.getActive(); SpreadsheetApp.flush();
   const tz = ss.getSpreadsheetTimeZone();
   const g = n => ss.getRangeByName(n).getValue();
@@ -1612,12 +1692,19 @@ function takeSnapshot(){
   sh.getRange(row,1).setNumberFormat(DT); sh.getRange(row,2,1,rowv.length-1).setNumberFormat(INR);
 }
 
+/* The ONLY outside call this script makes: a plain download of AMFI's public NAV file. Nothing about you is sent. */
+const ALLOWED_URLS = ['https://portal.amfiindia.com/spages/NAVAll.txt'];
+function fetchPublic_(url){
+  if (ALLOWED_URLS.indexOf(url) < 0) throw new Error('Blocked: ' + url + ' is not on the allow-list');
+  return UrlFetchApp.fetch(url, {muteHttpExceptions:true, followRedirects:true});
+}
 function refreshNAV(){
+  if (rebuildRunning_()) return;
   const ss = SpreadsheetApp.getActive(), sh = ss.getSheetByName(NAMES.SET);
   const last = Math.max(sh.getLastRow(), 5);
   const data = sh.getRange(5,14,last-4,8).getValues(); // N..U
   try {
-    const res = UrlFetchApp.fetch('https://portal.amfiindia.com/spages/NAVAll.txt', {muteHttpExceptions:true});
+    const res = fetchPublic_(ALLOWED_URLS[0]);
     if (res.getResponseCode() !== 200) throw new Error('HTTP ' + res.getResponseCode());
     const map = {};
     res.getContentText().split(/\r?\n/).forEach(line => {
