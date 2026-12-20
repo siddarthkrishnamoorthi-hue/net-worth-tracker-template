@@ -11,7 +11,7 @@
 ![Made for](https://img.shields.io/badge/Made_for-Indian_investors-FF9933)
 ![Currency](https://img.shields.io/badge/Currency-₹_INR-138808)
 ![Tax year](https://img.shields.io/badge/Tax_rules-FY_2026--27-1E3A8A)
-![Version](https://img.shields.io/badge/Version-3.1-7C3AED)
+![Version](https://img.shields.io/badge/Version-3.2-7C3AED)
 ![Tracking](https://img.shields.io/badge/Tracking-None-success)
 ![License](https://img.shields.io/badge/License-MIT-lightgrey)
 
@@ -171,6 +171,15 @@ Copies of a Google Sheet never update themselves, so your copy stays on the vers
 The rebuild copies every row of yours into the new layout by column name and checks the row counts and totals. The old tabs are removed only if every check passes; otherwise they are kept so nothing is ever lost. It takes a few minutes and continues by itself.
 
 ---
+
+## 📝 What's new in v3.2
+
+A full end-to-end regression run (about 250 automated checks across every tab, with positive, negative and edge cases) found and fixed these:
+
+- 🔤 **Typing "sell" or "redeem" in lower case** now works like the dropdown value. Before, the sale was treated as a purchase in the FIFO cost basis.
+- ␣ **A stray space after a ticker or fund name** no longer splits a holding in two. Quantity, cost and value now all come from the same FIFO lots.
+- 📋 **A blank Status counts as active** for loans and bonds everywhere: monthly EMI, amount borrowed, invested, the debt list and upcoming payments. Only "Closed" takes a row out of the totals.
+- 📅 **Month-on-month change** now compares with the snapshot taken on the 1st, which closes the previous month. The salary log's net-worth change per month is aligned the same way.
 
 ## 📝 What's new in v3.1
 

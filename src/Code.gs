@@ -1,5 +1,5 @@
 /** @OnlyCurrentDoc */
-/** NET WORTH TRACKER v3.1 — builder + automation. Menu "💰 Tracker".
+/** NET WORTH TRACKER v3.2 — builder + automation. Menu "💰 Tracker".
  *  Free template · GitHub: https://github.com/siddarthkrishnamoorthi-hue
  *  LinkedIn: https://www.linkedin.com/in/siddarth-krishnamoorthi/
  *  This script holds NO personal data. Everything you own, owe or earn lives in the sheet.
@@ -27,7 +27,7 @@ const slabTax = (x,tbl) => `LET(x_,${x},lo_,FILTER(INDEX(${tbl},0,1),ISNUMBER(IN
 function colL(n){ let s=''; while(n>0){ const m=(n-1)%26; s=String.fromCharCode(65+m)+s; n=Math.floor((n-1)/26); } return s; }
 
 /* Dropdown lists (Settings row 4 headers, values from row 5). Order fixes the column letters (Y = first). */
-const VERSION = '3.1';
+const VERSION = '3.2';
 const CLASSES = ['Equity','Debt','Gold & Silver','Hybrid','Retirement','Cash','Real Estate','Crypto','Other'];
 const LISTS = [
   ['Markets',['India','US']],
@@ -159,14 +159,14 @@ function rebuildFinish(ss, report){
   const st = sht(ss,'SET');
   if (!(Number(st.getRange('B21').getValue()) > 0) || !(Number(st.getRange('B23').getValue()) > 0)) calibrateMetals(ss);
   try { ss.setRecalculationInterval(SpreadsheetApp.RecalculationInterval.HOUR); } catch (e) {}
-  try { refreshNAV(); } catch (e) {}
+  try { refreshNAV(ss); } catch (e) {}
   SpreadsheetApp.flush();
-  refreshAll();
+  refreshAll(ss);
   const bad = report.filter(x => x.ok === false);
   console.log(report.map(x => (x.ok===false?'✗ ':'✓ ') + x.what + ' · old rows ' + x.oldRows + ' · new rows ' + x.newRows + (x.note?(' · '+x.note):'')).join('\n'));
   if (bad.length === 0) {
     ss.getSheets().forEach(s => { if (s.getName().indexOf(OLD) === 0 || s.getName() === '__bak') ss.deleteSheet(s); });
-    takeSnapshot();
+    takeSnapshot(ss);
     console.log('Rebuild OK — parked tabs removed.');
   } else {
     console.log('⚠ Some data did not match — parked "' + OLD + '…" tabs were KEPT so nothing is lost.');
@@ -279,7 +279,7 @@ function restoreAll(ss, bak){
     });
   }
   // single input cells (filters, pickers, what-if inputs, tax choices)
-  Object.keys(bak.names).forEach(n => { const rg2 = ss.getRangeByName(n); if (rg2 && bak.names[n] !== '' && bak.names[n] !== null) { const x = bak.names[n]; if (typeof x === 'string' && x.charAt(0) === '=') rg2.setFormula(x); else rg2.setValue(x); } });
+  Object.keys(bak.names).forEach(n => { const rg2 = ss.getRangeByName(n); if (rg2 && bak.names[n] !== '' && bak.names[n] !== null) { const x = bak.names[n]; if (typeof x === 'string' && x.charAt(0) === '=') { if (x.indexOf(OLD) < 0) rg2.setFormula(x); } else rg2.setValue(x); } });   // a formula that points at a parked tab keeps the fresh default
   return report;
 }
 
@@ -423,9 +423,9 @@ function buildSettings(ss){
     ['Total assets','=NW_ASSETS','Sum of every holding at live prices'],
     ['Total liabilities',`=${Q('DEBT')}!O3`,'Outstanding on all active debts'],
     ['Net worth','=B75-B76',''],
-    ['Net worth at last month-end snapshot',`=IFERROR(XLOOKUP(EOMONTH(TODAY(),-1),${Q('SNAP')}!$A$5:$A,${Q('SNAP')}!$D$5:$D,"",-1),"")`,'From the Snapshots tab'],
+    ['Net worth at last month-end snapshot',`=IFERROR(XLOOKUP(EOMONTH(TODAY(),-1)+1,${Q('SNAP')}!$A$5:$A,${Q('SNAP')}!$D$5:$D,"",-1),"")`,'From the Snapshots tab (the snapshot taken on the 1st closes the previous month)'],
     ['Change since last month','=IF(ISNUMBER(B78),B77-B78,"")',''],
-    ['Original amount borrowed (active debts)',`=SUMIFS(${R('DEBT','E')},${R('DEBT','D')},"Active")`,''],
+    ['Original amount borrowed (active debts)',`=SUMIFS(${R('DEBT','E')},${R('DEBT','B')},"<>",${R('DEBT','D')},"<>Closed")`,''],
     ['Debt repaid %','=IFERROR(MAX(0,1-B76/B80),0)',''],
     ['Cash & savings',`=SUMIFS(${R('OTH','K')},${R('OTH','J')},"Cash")`,'Other Assets with class Cash (incl. meal card)'],
     ['Emergency fund (months)','=IFERROR(EF_LIQUID/(N(EXPENSES)+EMI_TOTAL),0)','Liquid savings ÷ (expenses + EMIs)'],
@@ -564,15 +564,14 @@ function buildStocks(ss){
   headers(sh,5,1,['Date','Market','Ticker','Type (Buy / Sell)','Qty','Price (local ccy)','Charges (local)','USD/INR at trade (US only)','Broker','Notes'],C.inHdr,C.navy);
   inputArea(sh,'A6:J1000');
   setF(sh,'K5',`=VSTACK("Cash flow ₹ (auto)",ARRAYFORMULA(IF(${d('C')}="","",IF(${d('B')}="US",IF(${d('H')}<>"",${d('H')},FX_USDINR),1)*IF(${d('D')}="Sell",${d('E')}*${d('F')}-IFERROR(1*(${d('G')}),0),-(${d('E')}*${d('F')}+IFERROR(1*(${d('G')}),0))))))`);
-  setF(sh,'L5',`=VSTACK("Asset class (auto)",ARRAYFORMULA(IF(${d('C')}="","",IFERROR(VLOOKUP(${d('C')},Settings!$E$5:$J,6,FALSE),"Equity"))))`);
+  setF(sh,'L5',`=VSTACK("Asset class (auto)",ARRAYFORMULA(IF(${d('C')}="","",IFERROR(VLOOKUP(TRIM(${d('C')}),Settings!$E$5:$J,6,FALSE),"Equity"))))`);
   autoHdr(sh,'K5:L5');
-  const qty = `SUMIFS($E$5:$E,$C$5:$C,x,$D$5:$D,"<>Sell")-SUMIFS($E$5:$E,$C$5:$C,x,$D$5:$D,"Sell")`;
   const N_ = d('N');
-  setF(sh,'N5',`=VSTACK("Ticker",IFERROR(LET(c,${d('C')},t,UNIQUE(FILTER(c,c<>"")),q,MAP(t,LAMBDA(x,${qty})),SORT(FILTER(t,q>0.000001))),""))`);
+  setF(sh,'N5',`=VSTACK("Ticker",IFERROR(LET(c,${d('C')},t,UNIQUE(FILTER(TRIM(c),c<>"")),q,CHOOSECOLS(FIFO_LOTS("open",$C$6:$C,$A$6:$A,$D$6:$D,$E$6:$E,ARRAYFORMULA(IFERROR($E$6:$E*$F$6:$F,0)+IFERROR(1*$G$6:$G,0)),$K$6:$K,"Sell",t),3),SORT(FILTER(t,q>0.000001))),""))`);
   setF(sh,'O5',`=VSTACK("Market",MAP(${N_},LAMBDA(x,IF(x="","",XLOOKUP(x,$C$5:$C,$B$5:$B,"India")))))`);
   setF(sh,'P5',`=VSTACK("Sector",MAP(${N_},LAMBDA(x,IF(x="","",XLOOKUP(x,Settings!$E$4:$E,Settings!$I$4:$I,"Unclassified")))))`);
   setF(sh,'Q5',`=VSTACK("Asset Class",MAP(${N_},LAMBDA(x,IF(x="","",XLOOKUP(x,Settings!$E$4:$E,Settings!$J$4:$J,"Equity")))))`);
-  setF(sh,'R5',`=VSTACK("Qty",MAP(${N_},LAMBDA(x,IF(x="","",${qty}))))`);
+  setF(sh,'R5',`=VSTACK("Qty",IFERROR(ARRAYFORMULA(IF(${N_}="","",CHOOSECOLS(FIFO_LOTS("open",$C$6:$C,$A$6:$A,$D$6:$D,$E$6:$E,ARRAYFORMULA(IFERROR($E$6:$E*$F$6:$F,0)+IFERROR(1*$G$6:$G,0)),$K$6:$K,"Sell",${N_}),3))),""))`);
   // cost of the units still held = the newest unsold buy lots (FIFO), so units already sold never blend into the average
   setF(sh,'S5',`=VSTACK("Avg Cost (local, FIFO)",IFERROR(CHOOSECOLS(FIFO_LOTS("open",$C$6:$C,$A$6:$A,$D$6:$D,$E$6:$E,ARRAYFORMULA(IFERROR($E$6:$E*$F$6:$F,0)+IFERROR(1*$G$6:$G,0)),$K$6:$K,"Sell",${N_}),1),""))`);
   setF(sh,'T5',`=VSTACK("LTP (local)",MAP(${N_},${d('O')},LAMBDA(x,m,IF(x="","",LET(p,IFERROR(GOOGLEFINANCE(${code},"price"),""),man,XLOOKUP(x,Settings!$E$4:$E,Settings!$K$4:$K,""),IF(ISNUMBER(p),p,IF(ISNUMBER(man),man,"")))))))`);
@@ -581,7 +580,7 @@ function buildStocks(ss){
   setF(sh,'W5',`=VSTACK("Current Value ₹",MAP(${N_},${d('O')},${d('R')},${d('T')},${d('V')},LAMBDA(x,m,q,p,inv,IF(x="","",IF(ISNUMBER(p),q*p*IF(m="US",FX_USDINR,1),inv)))))`);
   setF(sh,'X5',`=VSTACK("P&L ₹",MAP(${N_},${d('V')},${d('W')},LAMBDA(x,i,v,IF(x="","",v-i))))`);
   setF(sh,'Y5',`=VSTACK("P&L %",MAP(${N_},${d('V')},${d('X')},LAMBDA(x,i,pl,IF(x="","",IFERROR(pl/i,"")))))`);
-  setF(sh,'Z5',`=VSTACK("XIRR",MAP(${N_},${d('W')},LAMBDA(x,v,IF(x="","",IFERROR(XIRR(VSTACK(FILTER(${d('K')},${d('C')}=x),v),VSTACK(FILTER(${d('A')},${d('C')}=x),TODAY())),"")))))`);
+  setF(sh,'Z5',`=VSTACK("XIRR",MAP(${N_},${d('W')},LAMBDA(x,v,IF(x="","",IFERROR(XIRR(VSTACK(FILTER(${d('K')},TRIM(${d('C')})=x),v),VSTACK(FILTER(${d('A')},TRIM(${d('C')})=x),TODAY())),"")))))`);
   setF(sh,'AA5',`=VSTACK("Weight %",MAP(${N_},${d('W')},LAMBDA(x,v,IF(x="","",IFERROR(v/SUM($W$5:$W),"")))))`);
   setF(sh,'AB5',`=VSTACK("Day change ₹",MAP(${N_},${d('O')},${d('R')},LAMBDA(x,m,q,IF(x="","",N(IFERROR(GOOGLEFINANCE(${code},"change"),0))*q*IF(m="US",FX_USDINR,1)))))`);
   setF(sh,'AC5',`=VSTACK("Day change %",MAP(${N_},${d('O')},LAMBDA(x,m,IF(x="","",IFERROR(GOOGLEFINANCE(${code},"changepct")/100,"")))))`);
@@ -621,13 +620,13 @@ function buildMF(ss){
   inputArea(sh,'A6:H1000');
   setF(sh,'I5',`=VSTACK("Units (auto)",ARRAYFORMULA(IF(${d('B')}="","",IF(${d('F')}<>"",ABS(${d('F')}),IFERROR(${d('D')}/${d('E')},0))*IF(${d('C')}="Redeem",-1,1))))`);
   setF(sh,'J5',`=VSTACK("Cash flow ₹ (auto)",ARRAYFORMULA(IF(${d('B')}="","",IF(${d('C')}="Redeem",${d('D')},-${d('D')}))))`);
-  setF(sh,'K5',`=VSTACK("Asset class (auto)",ARRAYFORMULA(IF(${d('B')}="","",IFERROR(VLOOKUP(${d('B')},Settings!$N$5:$Q,4,FALSE),"Equity"))))`);
+  setF(sh,'K5',`=VSTACK("Asset class (auto)",ARRAYFORMULA(IF(${d('B')}="","",IFERROR(VLOOKUP(TRIM(${d('B')}),Settings!$N$5:$Q,4,FALSE),"Equity"))))`);
   autoHdr(sh,'I5:K5');
   const M_ = d('M');
-  setF(sh,'M5',`=VSTACK("Fund",IFERROR(LET(fl,${d('B')},f,UNIQUE(FILTER(fl,fl<>"")),u,MAP(f,LAMBDA(x,SUMIFS($I$5:$I,$B$5:$B,x))),SORT(FILTER(f,u>0.0001))),""))`);
+  setF(sh,'M5',`=VSTACK("Fund",IFERROR(LET(fl,${d('B')},f,UNIQUE(FILTER(TRIM(fl),fl<>"")),u,CHOOSECOLS(FIFO_LOTS("open",$B$6:$B,$A$6:$A,$C$6:$C,$I$6:$I,$D$6:$D,$J$6:$J,"Redeem",f),3),SORT(FILTER(f,u>0.0001))),""))`);
   setF(sh,'N5',`=VSTACK("Category",MAP(${M_},LAMBDA(x,IF(x="","",XLOOKUP(x,Settings!$N$4:$N,Settings!$P$4:$P,"")))))`);
   setF(sh,'O5',`=VSTACK("Asset Class",MAP(${M_},LAMBDA(x,IF(x="","",XLOOKUP(x,Settings!$N$4:$N,Settings!$Q$4:$Q,"Equity")))))`);
-  setF(sh,'P5',`=VSTACK("Units",MAP(${M_},LAMBDA(x,IF(x="","",SUMIFS($I$5:$I,$B$5:$B,x)))))`);
+  setF(sh,'P5',`=VSTACK("Units",IFERROR(ARRAYFORMULA(IF(${M_}="","",CHOOSECOLS(FIFO_LOTS("open",$B$6:$B,$A$6:$A,$C$6:$C,$I$6:$I,$D$6:$D,$J$6:$J,"Redeem",${M_}),3))),""))`);
   setF(sh,'Q5',`=VSTACK("Avg NAV (FIFO)",IFERROR(CHOOSECOLS(FIFO_LOTS("open",$B$6:$B,$A$6:$A,$C$6:$C,$I$6:$I,$D$6:$D,$J$6:$J,"Redeem",${M_}),1),""))`);
   setF(sh,'R5',`=VSTACK("Invested ₹ (FIFO)",IFERROR(CHOOSECOLS(FIFO_LOTS("open",$B$6:$B,$A$6:$A,$C$6:$C,$I$6:$I,$D$6:$D,$J$6:$J,"Redeem",${M_}),2),""))`);
   setF(sh,'S5',`=VSTACK("Current NAV",MAP(${M_},${d('Q')},LAMBDA(x,a,IF(x="","",LET(n,XLOOKUP(x,Settings!$N$4:$N,Settings!$V$4:$V,""),IF(ISNUMBER(n),n,a))))))`);
@@ -635,7 +634,7 @@ function buildMF(ss){
   setF(sh,'U5',`=VSTACK("Current Value ₹",MAP(${M_},${d('P')},${d('S')},LAMBDA(x,u,n,IF(x="","",u*n))))`);
   setF(sh,'V5',`=VSTACK("P&L ₹",MAP(${M_},${d('R')},${d('U')},LAMBDA(x,i,v,IF(x="","",v-i))))`);
   setF(sh,'W5',`=VSTACK("P&L %",MAP(${M_},${d('R')},${d('V')},LAMBDA(x,i,p,IF(x="","",IFERROR(p/i,"")))))`);
-  setF(sh,'X5',`=VSTACK("XIRR",MAP(${M_},${d('U')},LAMBDA(x,v,IF(x="","",IFERROR(XIRR(VSTACK(FILTER(${d('J')},${d('B')}=x),v),VSTACK(FILTER(${d('A')},${d('B')}=x),TODAY())),"")))))`);
+  setF(sh,'X5',`=VSTACK("XIRR",MAP(${M_},${d('U')},LAMBDA(x,v,IF(x="","",IFERROR(XIRR(VSTACK(FILTER(${d('J')},TRIM(${d('B')})=x),v),VSTACK(FILTER(${d('A')},TRIM(${d('B')})=x),TODAY())),"")))))`);
   setF(sh,'Y5',`=VSTACK("Weight %",MAP(${M_},${d('U')},LAMBDA(x,v,IF(x="","",IFERROR(v/SUM($U$5:$U),"")))))`);
   darkHdr(sh,'M5:Y5');
   setF(sh,'AA5',`=VSTACK({"Date","Fund","Units redeemed","Redeemed ₹","Cost ₹ (FIFO)","Gain ₹","Bought on (lot)","Held days","Tax type","FY"},IFERROR(ARRAYFORMULA(LET(r_,FIFO_LOTS("sales",$B$6:$B,$A$6:$A,$C$6:$C,$I$6:$I,$D$6:$D,$J$6:$J,"Redeem",""),sd,CHOOSECOLS(r_,1),nm,CHOOSECOLS(r_,2),qn,CHOOSECOLS(r_,3),sv,CHOOSECOLS(r_,4),cst,CHOOSECOLS(r_,5),lot,CHOOSECOLS(r_,6),cat,MAP(nm,LAMBDA(x,IF(x="","",LET(c_,XLOOKUP(x,Settings!$N$4:$N,Settings!$X$4:$X,""),a_,XLOOKUP(x,Settings!$N$4:$N,Settings!$Q$4:$Q,"Equity"),IF(AND(LEN(c_)>0,c_<>"Auto"),c_,IF(OR(a_="Equity",a_="Hybrid"),"Equity-oriented",IF(a_="Debt","Debt / specified MF","Other unlisted / FoF"))))))),tt,MAP(nm,sd,lot,cat,LAMBDA(x,dt,hd,ct,IF(x="","",IF(NOT(ISNUMBER(hd)),"⚠ Sold more than bought",IF(ct="Equity-oriented",IF(EDATE(hd,HP_EQ)<dt,"Equity LTCG","Equity STCG"),IF(ct="Debt / specified MF",IF(AND(hd<DATE(2023,4,1),EDATE(hd,HP_FOR)<dt),"Other LTCG","Slab rate"),IF(ct="Other listed",IF(EDATE(hd,HP_EQ)<dt,"Other LTCG","Slab rate"),IF(ct="Foreign shares",IF(EDATE(hd,HP_FOR)<dt,"Foreign LTCG","Slab rate"),IF(EDATE(hd,HP_FOR)<dt,"Other LTCG","Slab rate"))))))))),fy,MAP(sd,LAMBDA(x,IF(ISNUMBER(x),${FYT('x')},""))),HSTACK(sd,nm,qn,sv,cst,IF(nm="","",sv-cst),lot,IF(ISNUMBER(lot),sd-lot,""),tt,fy))),{"","","","","","","","","",""}))`);
@@ -661,7 +660,7 @@ function buildBonds(ss){
   ensureCols(sh,36); baseFont(sh);
   banner(sh,'🧾  BONDS, DEPOSITS & PF — G-Sec, corporate bonds, FD, RD + EPF / PPF / NPS balances','Register bonds & deposits in A–M. Every coupon / principal repaid that lands in your bank goes in Passive Income (Instrument = the name in column A). PF / PPF / NPS: whenever you check your balance, add a dated row in T–W — the latest date counts.',34);
   kpiRow(sh,3,1,[
-    ['Bonds & deposits value','=SUM(N5:N)',INR],['Invested (active)','=SUMIFS(D5:D,L5:L,"Active")',INR],['Gain to date','=SUM(O5:O)',INR],
+    ['Bonds & deposits value','=SUM(N5:N)',INR],['Invested (active)','=SUMIFS(D5:D,A5:A,"<>",L5:L,"<>Closed")',INR],['Gain to date','=SUM(O5:O)',INR],
     ['Expected income / month',`=SUMPRODUCT(--(${d('A')}<>""),--(${d('L')}<>"Closed"),--(${d('H')}<>"Cumulative"),IFERROR(1*(${d('D')}),0),IFERROR(1*(${d('E')}),0))/12`,INR],
     ['Next payout',`=IFERROR(MIN(FILTER(${d('P')},ISNUMBER(${d('P')}))),"—")`,DT],
     ['PF / PPF / NPS balance','=SUM(Z5:Z)',INR]]);
@@ -738,7 +737,7 @@ function buildDebt(ss){
   ensureCols(sh,40); baseFont(sh);
   const PY = k => R('PAY',k);
   banner(sh,'💳  DEBT — loans, card dues & EMIs (driven by the Payments log)','Register each loan once in A–L. Every month just add a row in the Payments tab — outstanding, EMIs left, next due and debt-free date update by themselves. Fully paid? set Status = Closed (history stays). Foreclosure analysis & schedule on the right (pick a loan in AB5).',38);
-  kpiRow(sh,3,14,[['Total outstanding','=SUM(Q5:Q)',INR],['Monthly EMI',`=SUMIFS(N5:N,D5:D,"Active",Q5:Q,">0",I5:I,">0")`,INR],['Interest remaining','=SUM(U5:U)',INR],['Debt-free by','=IFERROR(1/(1/MAX(W5:W)),"—")','mmm yyyy'],['Repaid',`=IFERROR(MAX(0,1-O3/SUMIFS(E5:E,D5:D,"Active")),0)`,'0%']]);
+  kpiRow(sh,3,14,[['Total outstanding','=SUM(Q5:Q)',INR],['Monthly EMI',`=SUMIFS(N5:N,D5:D,"<>Closed",Q5:Q,">0",I5:I,">0")`,INR],['Interest remaining','=SUM(U5:U)',INR],['Debt-free by','=IFERROR(1/(1/MAX(W5:W)),"—")','mmm yyyy'],['Repaid',`=IFERROR(MAX(0,1-O3/SUMIFS(E5:E,B5:B,"<>",D5:D,"<>Closed")),0)`,'0%']]);
   section(sh,4,1,12,'✍  LOAN REGISTER — type here (once per loan)',C.inHdr);
   section(sh,4,14,12,'⚙  AUTO — from Payments log',C.navy,'#FFFFFF');
   headers(sh,5,1,['Lender','Loan name','Type','Status','Original principal / bill amount ₹','Rate % p.a.','EMI ₹','First EMI date / due date','Tenure (months)','Foreclosure charge %','Lock-in EMIs before foreclosure','Notes'],C.inHdr,C.navy);
@@ -755,7 +754,7 @@ function buildDebt(ss){
   setF(sh,'V5',`=VSTACK("Payoff cost today ₹ (incl. foreclosure)",MAP(${B_},${d('J')},${d('Q')},LAMBDA(nm,fc,out,IF(nm="","",out*(1+N(fc)*(1+FC_GST))))))`);
   setF(sh,'W5',`=VSTACK("Debt-free date",MAP(${B_},${d('H')},${d('I')},${d('Q')},${d('R')},${d('S')},LAMBDA(nm,h,tn,out,rm,nd,IF(nm="","",IF(out<=0,"",IF(N(tn)>0,IF(ISNUMBER(nd),EDATE(nd,rm-1),EDATE(TODAY(),rm)),IF(ISNUMBER(h),h,"")))))))`);
   setF(sh,'X5',`=VSTACK("Repaid %",MAP(${B_},${d('E')},${d('Q')},LAMBDA(nm,p,out,IF(nm="","",IF(N(p)>0,MAX(0,MIN(1,1-out/p)),"")))))`);
-  setF(sh,'Y5',`=VSTACK("Prepay priority",MAP(${B_},${d('D')},${d('F')},${d('Q')},LAMBDA(nm,st,rt,out,IF(nm="","",IF(OR(st="Closed",out<=0),"—",LET(rk,COUNTIFS($D$5:$D,"Active",$Q$5:$Q,">0",$F$5:$F,">"&N(rt))+1,IF(rk=1,"🔥 #1 prepay first","#"&rk)))))))`);
+  setF(sh,'Y5',`=VSTACK("Prepay priority",MAP(${B_},${d('D')},${d('F')},${d('Q')},LAMBDA(nm,st,rt,out,IF(nm="","",IF(OR(st="Closed",out<=0),"—",LET(rk,COUNTIFS($D$5:$D,"<>Closed",$Q$5:$Q,">0",$F$5:$F,">"&N(rt))+1,IF(rk=1,"🔥 #1 prepay first","#"&rk)))))))`);
   darkHdr(sh,'N5:Y5');
   // Foreclosure analysis
   section(sh,4,27,3,'🔍  FORECLOSURE ANALYSIS',C.navy,'#FFFFFF');
@@ -917,7 +916,7 @@ function buildCashTax(ss){
   setF(sh,'N5',`=VSTACK("Spends used ₹",MAP(${d('A')},${d('I')},LAMBDA(m,s,IF(m="","",IF(ISNUMBER(s),s,N(EXPENSES))))))`);
   setF(sh,'O5',`=VSTACK("Saved ₹",MAP(${d('A')},${d('G')},${d('H')},${d('L')},${d('M')},${d('N')},LAMBDA(m,g,h,l,p,s,IF(m="","",N(g)+N(h)+N(l)-N(p)-N(s)))))`);
   setF(sh,'P5',`=VSTACK("Savings rate",MAP(${d('A')},${d('G')},${d('H')},${d('L')},${d('O')},LAMBDA(m,g,h,l,o,IF(m="","",IFERROR(o/(N(g)+N(h)+N(l)),"")))))`);
-  setF(sh,'Q5',`=VSTACK("Net worth change ₹ (snapshots)",MAP(${d('A')},LAMBDA(m,IF(m="","",IFERROR(LET(a,XLOOKUP(EOMONTH(m,0),${Q('SNAP')}!$A$5:$A,${Q('SNAP')}!$D$5:$D,"",-1),b,XLOOKUP(EOMONTH(m,-1),${Q('SNAP')}!$A$5:$A,${Q('SNAP')}!$D$5:$D,"",-1),IF(AND(ISNUMBER(a),ISNUMBER(b)),a-b,"")),"")))))`);
+  setF(sh,'Q5',`=VSTACK("Net worth change ₹ (snapshots)",MAP(${d('A')},LAMBDA(m,IF(m="","",IFERROR(LET(a,XLOOKUP(EOMONTH(m,0)+1,${Q('SNAP')}!$A$5:$A,${Q('SNAP')}!$D$5:$D,"",-1),b,XLOOKUP(EOMONTH(m,-1)+1,${Q('SNAP')}!$A$5:$A,${Q('SNAP')}!$D$5:$D,"",-1),IF(AND(ISNUMBER(a),ISNUMBER(b)),a-b,"")),"")))))`);
   darkHdr(sh,'K5:Q5');
 
   // ---- tax estimate ----
@@ -1153,12 +1152,12 @@ function buildInsurance(ss){
 /* ---------------- shared dashboard expressions ---------------- */
 function debtListExpr(){
   const B = c => D('DEBT',c);
-  return `SORT(FILTER(HSTACK(${B('B')},${B('Q')},${B('X')},${B('S')},${B('T')}),${B('D')}="Active",${B('B')}<>"",IFERROR(1*(${B('Q')}),0)>0),2,FALSE)`;
+  return `SORT(FILTER(HSTACK(${B('B')},${B('Q')},${B('X')},${B('S')},${B('T')}),${B('D')}<>"Closed",${B('B')}<>"",IFERROR(1*(${B('Q')}),0)>0),2,FALSE)`;
 }
 function upcomingExpr(days){
   const B = c => D('DEBT',c), I = c => D('INS',c), z = '{"","","",""}';
   return `LET(u_,VSTACK(`+
-    `IFERROR(FILTER(HSTACK(${B('S')},${B('B')},IF(IFERROR(1*(${B('I')}),0)>0,${B('N')},${B('Q')}),${B('T')}),${B('D')}="Active",${B('B')}<>"",IFERROR(1*(${B('Q')}),0)>0,ISNUMBER(${B('S')}),IFERROR(1*(${B('S')}),0)<=TODAY()+${days}),${z}),`+
+    `IFERROR(FILTER(HSTACK(${B('S')},${B('B')},IF(IFERROR(1*(${B('I')}),0)>0,${B('N')},${B('Q')}),${B('T')}),${B('D')}<>"Closed",${B('B')}<>"",IFERROR(1*(${B('Q')}),0)>0,ISNUMBER(${B('S')}),IFERROR(1*(${B('S')}),0)<=TODAY()+${days}),${z}),`+
     `IFERROR(FILTER(HSTACK(${I('G')},"🛡 "&${I('A')}&" renewal",${I('F')},${I('M')}),${I('A')}<>"",${I('I')}<>"Lapsed",ISNUMBER(${I('G')}),IFERROR(1*(${I('G')}),0)<=TODAY()+${days}),${z}),`+
     `IFERROR(FILTER(HSTACK(TODAY(),"🏦 Update your PF balance","","Reminder"),AND(COUNT(${Q('BND')}!$Z$6:$Z)>0,MAX(${Q('BND')}!$AB$6:$AB)>PF_REMIND)),${z})),`+
     `SORT(FILTER(u_,CHOOSECOLS(u_,2)<>""),1,TRUE))`;
@@ -1295,8 +1294,8 @@ function buildDashboard(ss){
     const rr = 27+i;
     sh.getRange(rr,2).setValue(CLASSES[i]); sh.getRange(rr,2,1,2).merge().setFontWeight('bold');
     setF(sh,'D'+rr,`=LET(c,$B${rr},SUMIFS(${ST}!$W$5:$W,${ST}!$Q$5:$Q,c)+SUMIFS(${MF}!$U$5:$U,${MF}!$O$5:$O,c)+IF(c="Debt",SUMIFS(${BD}!$N$5:$N,${BD}!$B$5:$B,"<>SGB"),0)+IF(c="Gold & Silver",SUM(${GD}!$M$5:$M)+SUMIFS(${BD}!$N$5:$N,${BD}!$B$5:$B,"SGB"),0)+IF(c="Retirement",N(PF_TOTAL),0)+SUMIFS(${OT}!$K$5:$K,${OT}!$J$5:$J,c))`);
-    setF(sh,'E'+rr,`=LET(c,$B${rr},SUMIFS(${ST}!$V$5:$V,${ST}!$Q$5:$Q,c)+SUMIFS(${MF}!$R$5:$R,${MF}!$O$5:$O,c)+IF(c="Debt",SUMIFS(${BD}!$D$5:$D,${BD}!$L$5:$L,"Active",${BD}!$B$5:$B,"<>SGB"),0)+IF(c="Gold & Silver",SUM(${GD}!$K$5:$K)+SUMIFS(${BD}!$D$5:$D,${BD}!$L$5:$L,"Active",${BD}!$B$5:$B,"SGB"),0)+IF(c="Retirement",N(PF_TOTAL),0)+SUMIFS(${OT}!$K$5:$K,${OT}!$J$5:$J,c))`);
-    setF(sh,'F'+rr,`=LET(c,$B${rr},SUMIFS(${ST}!$X$5:$X,${ST}!$Q$5:$Q,c)+SUMIFS(${MF}!$V$5:$V,${MF}!$O$5:$O,c)+IF(c="Debt",SUMIFS(${BD}!$O$5:$O,${BD}!$L$5:$L,"Active",${BD}!$B$5:$B,"<>SGB"),0)+IF(c="Gold & Silver",SUM(${GD}!$N$5:$N)+SUMIFS(${BD}!$O$5:$O,${BD}!$L$5:$L,"Active",${BD}!$B$5:$B,"SGB"),0))`);
+    setF(sh,'E'+rr,`=LET(c,$B${rr},SUMIFS(${ST}!$V$5:$V,${ST}!$Q$5:$Q,c)+SUMIFS(${MF}!$R$5:$R,${MF}!$O$5:$O,c)+IF(c="Debt",SUMIFS(${BD}!$D$5:$D,${BD}!$L$5:$L,"<>Closed",${BD}!$B$5:$B,"<>SGB"),0)+IF(c="Gold & Silver",SUM(${GD}!$K$5:$K)+SUMIFS(${BD}!$D$5:$D,${BD}!$L$5:$L,"<>Closed",${BD}!$B$5:$B,"SGB"),0)+IF(c="Retirement",N(PF_TOTAL),0)+SUMIFS(${OT}!$K$5:$K,${OT}!$J$5:$J,c))`);
+    setF(sh,'F'+rr,`=LET(c,$B${rr},SUMIFS(${ST}!$X$5:$X,${ST}!$Q$5:$Q,c)+SUMIFS(${MF}!$V$5:$V,${MF}!$O$5:$O,c)+IF(c="Debt",SUMIFS(${BD}!$O$5:$O,${BD}!$L$5:$L,"<>Closed",${BD}!$B$5:$B,"<>SGB"),0)+IF(c="Gold & Silver",SUM(${GD}!$N$5:$N)+SUMIFS(${BD}!$O$5:$O,${BD}!$L$5:$L,"<>Closed",${BD}!$B$5:$B,"SGB"),0))`);
     setF(sh,'G'+rr,`=IFERROR(F${rr}/E${rr},"")`);
     setF(sh,'H'+rr,`=ARRAYFORMULA(LET(c,$B${rr},isD,N(c="Debt"),isG,N(c="Gold & Silver"),`+
       `sv,IFERROR(FILTER(${D('STK','K')},${D('STK','L')}=c),0),sd,IFERROR(FILTER(${D('STK','A')},${D('STK','L')}=c),TODAY()),`+
@@ -1547,7 +1546,7 @@ function buildHelp(ss){
     S('✏️ EDIT / ❌ DELETE / ↩ UNDO'),
     ['Fix a typo','Click the cell and type over it. Everything recalculates instantly.'],
     ['Delete a wrong entry','Right-click the row number (6 or below) ▸ Delete row. Safe on every tab. Never delete rows 1–5.'],
-    ['Loan finished / policy ended','Don\'t delete it — set Status = Closed (Debt) or Lapsed (Insurance). It drops out of totals but keeps history.'],
+    ['Loan finished / policy ended','Don\'t delete it — set Status = Closed (Debt) or Lapsed (Insurance). It drops out of totals but keeps history. A blank Status counts as active.'],
     ['Sold or gave away gold','Delete that row in Gold & Silver.'],
     ['Undo','Ctrl + Z (or Edit ▸ Undo). File ▸ Version history shows every earlier version of the sheet.'],
     S('💼 SALARY, APPRAISAL & PLUXEE'),
@@ -1607,14 +1606,14 @@ function buildHelp(ss){
  * @param {Array} localCost buy amount in the trade currency, charges included
  * @param {Array} inrFlow cash flow in ₹ (negative for a buy, positive for a sale, net of charges)
  * @param {string} sellWord "Sell" or "Redeem"
- * @param {Array} list names to report in mode "open"
+ * @param {Array} list names to report in mode "open" (returns avg local cost, ₹ cost, units held)
  * @customfunction
  */
 function FIFO_LOTS(mode, keys, dates, types, qty, localCost, inrFlow, sellWord, list) {
   const col = a => Array.isArray(a) ? a.map(r => Array.isArray(r) ? r[0] : r) : [a];
   const num = x => { const n = Number(x); return isFinite(n) ? n : 0; };
   const K = col(keys), Dt = col(dates), T = col(types), Qy = col(qty), L = col(localCost), F = col(inrFlow);
-  const word = String(sellWord || 'Sell').trim();
+  const word = String(sellWord || 'Sell').trim().toLowerCase();
   const tx = [];
   for (let i = 0; i < K.length; i++) {
     const k = String(K[i] === null || K[i] === undefined ? '' : K[i]).trim();
@@ -1623,7 +1622,7 @@ function FIFO_LOTS(mode, keys, dates, types, qty, localCost, inrFlow, sellWord, 
     const d = Dt[i];
     const t = (d instanceof Date) ? d.getTime() : (typeof d === 'number' && d > 0 ? (d - 25569) * 86400000 : Infinity);
     tx.push({ i, k, t, d: (d instanceof Date || typeof d === 'number') ? d : '', q,
-      sell: String(T[i] === null || T[i] === undefined ? '' : T[i]).trim() === word, local: num(L[i]), inr: num(F[i]) });
+      sell: String(T[i] === null || T[i] === undefined ? '' : T[i]).trim().toLowerCase() === word, local: num(L[i]), inr: num(F[i]) });
   }
   tx.sort((a, b) => (a.t - b.t) || (a.i - b.i));     // date order; same day keeps row order
   const lots = {}, sales = [], EPS = 1e-9;
@@ -1644,18 +1643,20 @@ function FIFO_LOTS(mode, keys, dates, types, qty, localCost, inrFlow, sellWord, 
   if (String(mode).toLowerCase() === 'open') {
     return col(list).map(k => {
       k = String(k === null || k === undefined ? '' : k).trim();
-      const q = lots[k]; if (!k || !q) return ['', ''];
+      const q = lots[k]; if (!k || !q) return ['', '', 0];
       let u = 0, lc = 0, ic = 0; q.forEach(l => { u += l.q; lc += l.local; ic += l.inr; });
-      return u > EPS ? [lc / u, ic] : ['', ''];
+      return u > EPS ? [lc / u, ic, u] : ['', '', 0];
     });
   }
   return sales.length ? sales : [['', '', '', '', '', '']];
 }
 
 /* ---------------- automation ---------------- */
-function refreshAll(){
+// Triggers pass an event object; tests pass a spreadsheet. Anything else means "this spreadsheet".
+const ssOf_ = x => (x && typeof x.getSheetByName === 'function') ? x : SpreadsheetApp.getActive();
+function refreshAll(target){
   if (rebuildRunning_()) return;
-  const ss = SpreadsheetApp.getActive(); SpreadsheetApp.flush();
+  const ss = ssOf_(target); SpreadsheetApp.flush();
   const sh = ss.getSheetByName(NAMES.SET), tz = ss.getSpreadsheetTimeZone();
   const stamp = Utilities.formatDate(new Date(), tz, 'dd-MMM-yyyy HH:mm');
   const g = sh.getRange('B20').getValue(), gu = sh.getRange('B21').getValue(), s = sh.getRange('B22').getValue(), su = sh.getRange('B23').getValue();
@@ -1668,9 +1669,9 @@ function refreshAll(){
 
 function refreshEverything(){ try { refreshNAV(); } catch (e) {} refreshAll(); }
 
-function takeSnapshot(){
+function takeSnapshot(target){
   if (rebuildRunning_()) return;
-  const ss = SpreadsheetApp.getActive(); SpreadsheetApp.flush();
+  const ss = ssOf_(target); SpreadsheetApp.flush();
   const tz = ss.getSpreadsheetTimeZone();
   const g = n => ss.getRangeByName(n).getValue();
   const vals = ss.getRangeByName('ALLOC_VALUES').getValues().map(r=>r[0]);
@@ -1698,9 +1699,9 @@ function fetchPublic_(url){
   if (ALLOWED_URLS.indexOf(url) < 0) throw new Error('Blocked: ' + url + ' is not on the allow-list');
   return UrlFetchApp.fetch(url, {muteHttpExceptions:true, followRedirects:true});
 }
-function refreshNAV(){
+function refreshNAV(target){
   if (rebuildRunning_()) return;
-  const ss = SpreadsheetApp.getActive(), sh = ss.getSheetByName(NAMES.SET);
+  const ss = ssOf_(target), sh = ss.getSheetByName(NAMES.SET);
   const last = Math.max(sh.getLastRow(), 5);
   const data = sh.getRange(5,14,last-4,8).getValues(); // N..U
   try {
